@@ -33,7 +33,7 @@ Free:
 - the battery level of every device, in the window, the tooltip and the menu;
 - the tray icon and the low-battery warning for **one** device you choose.
 
-A one-off unlock (£2.99, at https://battery.leatham.net/buy, paid through
+A one-off unlock (£2.99, at https://battery.highbough.org/buy, paid through
 Stripe) adds low-battery warnings for **every** device. There is no
 subscription. A licence key is the buyer's email signed by the licence server;
 paste it into **Unlock** and it is checked offline. If `BUY_URL` in

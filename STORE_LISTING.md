@@ -78,7 +78,7 @@ Freemium. Free: the battery level of every device, the connect pop-up, plus one
 tray icon and the low-battery and fully charged warnings for one chosen device.
 Optional one-off unlock for a tray icon and warnings on every device, the battery
 history graph and the time left (£2.99), bought on our website at
-https://battery.leatham.net/buy. Store policy 10.8.4 requires this to be stated
+https://battery.highbough.org/buy. Store policy 10.8.4 requires this to be stated
 in the description, and the age rating answer "Does the app allow users to
 purchase digital goods?" to be Yes.
 
@@ -93,7 +93,7 @@ history graph and the time left). Nothing else is kept.
 Network: a version check against GitHub Releases about once a day, which the
 user can turn off. No device names, addresses or usage data are sent anywhere.
 
-Feedback: the "What would make this better?" link in the window lets you send the developer a short note. Only the note, the app's name and version, and the platform are sent, to the developer's server at feedback.leatham.net, and only when you press Send. No name, email address or device identifier is sent, and the server does not keep IP addresses. Notes are used only to improve the app and are never shared or sold.
+Feedback: the "What would make this better?" link in the window lets you send the developer a short note. Only the note, the app's name and version, and the platform are sent, to the developer's server at feedback.highbough.org, and only when you press Send. No name, email address or device identifier is sent, and the server does not keep IP addresses. Notes are used only to improve the app and are never shared or sold.
 
 ## Screenshots
 

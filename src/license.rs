@@ -11,7 +11,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 /// Where "Buy" sends people. While this is empty the app has no paid tier
 /// at all: every device gets warnings, so a build can never ship a paywall that
 /// nobody can pay.
-pub const BUY_URL: &str = "https://battery.leatham.net/buy";
+pub const BUY_URL: &str = "https://battery.highbough.org/buy";
 
 /// What the unlock costs, for the Buy button.
 pub const PRICE: &str = "£2.99";
