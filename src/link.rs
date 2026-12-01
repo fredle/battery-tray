@@ -232,6 +232,7 @@ fn handle_inbox(link: HWND) {
         match message {
             ToWindow::Click => tray_click(&shared, main),
             ToWindow::Open => open_pinned(&shared, main),
+            ToWindow::Peek => peek(&shared, main),
             ToWindow::Quit => quit(link),
             ToWindow::State(_) => {}
         }
@@ -253,15 +254,37 @@ fn tray_click(shared: &SharedState, main: isize) {
             TrayClick::Hide => shared.window.mode = Mode::Hidden,
             _ => {}
         }
+        shared.window.peek = false;
         (click, shared.window.height)
     };
     // The lock is free again before Windows calls into the main window.
     match click {
         TrayClick::Flyout => flyout::show_flyout(main, height),
         TrayClick::Hide => flyout::hide(main),
+        TrayClick::Promote => flyout::promote(main),
         TrayClick::Raise => flyout::raise(main),
         TrayClick::Nothing => {}
     }
+}
+
+/// The pointer rests on a tray icon: the hover panel, if nothing is shown
+/// and the pointer is still there (the window may have been starting).
+fn peek(shared: &SharedState, main: isize) {
+    if !flyout::pointer_near(main) {
+        return;
+    }
+    let height = {
+        let mut shared = lock(shared);
+        let recently_closed = shared.window.blurred_at.is_some_and(|at| at.elapsed().as_millis() < 500);
+        if shared.window.mode != Mode::Hidden || recently_closed {
+            return;
+        }
+        shared.window.mode = Mode::Flyout;
+        shared.window.peek = true;
+        shared.window.shown += 1;
+        shared.window.height
+    };
+    flyout::show_peek(main, height);
 }
 
 /// The tray menu's Open, or the app started again: the window, pinned.
@@ -270,6 +293,7 @@ fn open_pinned(shared: &SharedState, main: isize) {
         let mut shared = lock(shared);
         let was = shared.window.mode;
         shared.window.mode = Mode::Pinned;
+        shared.window.peek = false;
         shared.window.shown += 1;
         was
     };

@@ -27,7 +27,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetWindowThreadProcessId,
-    HICON, IsWindow, MF_DISABLED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, RegisterClassW,
+    HICON, KillTimer, SetTimer, WM_TIMER, IsWindow, MF_DISABLED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, RegisterClassW,
     RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
     TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_ENDSESSION, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW,
@@ -562,7 +562,9 @@ fn update(window: HWND, add: bool) {
         let mut data = icon_data(window, p.id);
         data.uFlags = NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
-        copy_text(&mut data.szTip, &p.tip);
+        if NATIVE_TOOLTIP {
+            copy_text(&mut data.szTip, &p.tip);
+        }
         let redraw = before.is_none_or(|b| b.planned.spec != p.spec || b.size != size);
         let icon = if redraw { make_icon(&p.spec, size) } else { before.map(|b| b.icon).unwrap_or_default() };
         if redraw || add {
@@ -695,6 +697,42 @@ fn theme_changed(window: HWND) {
     update(window, false);
 }
 
+/// The hover panel replaces Windows' own tooltip, which would show beside it.
+const NATIVE_TOOLTIP: bool = false;
+/// How long the pointer must rest on an icon before the hover panel opens.
+const HOVER_DELAY_MS: u32 = 600;
+const HOVER_TIMER: usize = 0xB7;
+
+thread_local! {
+    /// Where the pointer was on the last move over an icon.
+    static HOVER_AT: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The pointer moved over an icon: the countdown to the hover panel starts
+/// again, so it only opens once the pointer rests.
+fn arm_hover(window: HWND) {
+    let mut at = POINT::default();
+    if unsafe { GetCursorPos(&mut at) }.is_ok() {
+        HOVER_AT.set(Some((at.x, at.y)));
+        unsafe {
+            SetTimer(Some(window), HOVER_TIMER, HOVER_DELAY_MS, None);
+        }
+    }
+}
+
+/// The countdown ran out: if the pointer has not moved since its last move
+/// over the icon, it is resting there.
+fn hover_elapsed(window: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(window), HOVER_TIMER);
+    }
+    let Some((x, y)) = HOVER_AT.take() else { return };
+    let mut at = POINT::default();
+    if unsafe { GetCursorPos(&mut at) }.is_ok() && (at.x - x).abs() <= 2 && (at.y - y).abs() <= 2 {
+        to_window(ToWindow::Peek);
+    }
+}
+
 unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if let Some(from) = ToTray::from_message(message, wparam.0, lparam.0) {
         from_window(window, from);
@@ -712,6 +750,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             match lparam.0 as u32 & 0xffff {
                 WM_LBUTTONUP => to_window(ToWindow::Click),
                 WM_MOUSEMOVE => {
+                    arm_hover(window);
                     let Some(mut process) = STATE.with_borrow_mut(|s| s.as_mut().map(|s| std::mem::take(&mut s.window))) else { return LRESULT(0) };
                     process.prepare();
                     put_back(process);
@@ -719,6 +758,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 WM_RBUTTONUP | WM_CONTEXTMENU => menu(window),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == HOVER_TIMER => {
+            hover_elapsed(window);
             LRESULT(0)
         }
         WM_OPEN => {
@@ -771,6 +814,13 @@ mod tests {
 
     use crate::devices::{Battery, Kind, Precision, Reading, Transport};
     use crate::i18n::Lang;
+
+    #[test]
+    fn the_hover_panel_waits_for_a_starting_window_and_starts_none() {
+        assert_eq!(route(true, true, &ToWindow::Peek), Route::Send);
+        assert_eq!(route(true, false, &ToWindow::Peek), Route::Wait);
+        assert_eq!(route(false, false, &ToWindow::Peek), Route::Drop);
+    }
 
     #[test]
     fn messages_for_the_window_start_it_only_when_wanted() {

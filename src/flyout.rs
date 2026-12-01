@@ -16,14 +16,14 @@
 
 use std::time::Instant;
 
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromRect};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETTASKBARPOS, APPBARDATA, ITaskbarList, SHAppBarMessage, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW,
+    GetCursorPos, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 
@@ -59,6 +59,10 @@ pub struct WindowState {
     pub blurred_at: Option<Instant>,
     /// The height the flyout's content wants, in points.
     pub height: f32,
+    /// The flyout is a hover panel: shown without the focus, closed when
+    /// the pointer leaves. A click on the icon or the panel makes it a
+    /// flyout.
+    pub peek: bool,
 }
 
 impl Default for WindowState {
@@ -68,6 +72,7 @@ impl Default for WindowState {
             shown: 0,
             blurred_at: None,
             height: DEFAULT_HEIGHT,
+            peek: false,
         }
     }
 }
@@ -76,6 +81,7 @@ impl WindowState {
     /// What a left click on the tray icon should do.
     pub fn on_tray_click(&self, now: Instant) -> TrayClick {
         match self.mode {
+            Mode::Flyout if self.peek => TrayClick::Promote,
             Mode::Flyout => TrayClick::Hide,
             Mode::Pinned => TrayClick::Raise,
             Mode::Hidden if self.blurred_at.is_some_and(|at| now.duration_since(at).as_millis() < 500) => TrayClick::Nothing,
@@ -88,6 +94,8 @@ impl WindowState {
 pub enum TrayClick {
     Flyout,
     Hide,
+    /// The hover panel is open: the click makes it the flyout.
+    Promote,
     /// Bring the pinned window to the front.
     Raise,
     /// The click that just closed the flyout by taking its focus.
@@ -241,6 +249,42 @@ pub fn show_flyout(window: isize, height: f32) {
     set_taskbar_button(window, false);
 }
 
+/// Opens the window as the hover panel: in the flyout's place, but without
+/// taking the focus from what the user is doing.
+pub fn show_peek(window: isize, height: f32) {
+    let window = hwnd(window);
+    let (work, dpi, edge) = taskbar_monitor();
+    let size = (px(WIDTH, dpi), px(height.clamp(MIN_HEIGHT, MAX_HEIGHT), dpi));
+    place(window, flyout_rect(work, edge, size, px(MARGIN, dpi)), true);
+    unsafe {
+        let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+    }
+    set_taskbar_button(window, false);
+}
+
+/// The hover panel becomes the flyout: it takes the focus.
+pub fn promote(window: isize) {
+    bring_up(hwnd(window));
+}
+
+/// Whether the pointer is over the window or on the taskbar, where the tray
+/// icons are: the hover panel stays while it is.
+pub fn pointer_near(window: isize) -> bool {
+    unsafe {
+        let mut at = POINT::default();
+        if GetCursorPos(&mut at).is_err() {
+            return true;
+        }
+        let inside = |r: &RECT| at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom;
+        let mut panel = RECT::default();
+        if GetWindowRect(hwnd(window), &mut panel).is_ok() && inside(&panel) {
+            return true;
+        }
+        let mut bar = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+        SHAppBarMessage(ABM_GETTASKBARPOS, &mut bar) != 0 && inside(&bar.rc)
+    }
+}
+
 /// Follows the flyout's content: same corner, new height.
 pub fn resize_flyout(window: isize, height: f32) {
     let window = hwnd(window);
@@ -389,5 +433,14 @@ mod tests {
         assert_eq!(state.on_tray_click(now + std::time::Duration::from_secs(2)), TrayClick::Flyout);
         state.mode = Mode::Pinned;
         assert_eq!(state.on_tray_click(now), TrayClick::Raise);
+    }
+
+    #[test]
+    fn a_click_on_the_hover_panel_makes_it_the_flyout() {
+        let now = Instant::now();
+        let mut state = WindowState { mode: Mode::Flyout, peek: true, ..Default::default() };
+        assert_eq!(state.on_tray_click(now), TrayClick::Promote);
+        state.peek = false;
+        assert_eq!(state.on_tray_click(now), TrayClick::Hide);
     }
 }

@@ -71,6 +71,9 @@ pub enum ToWindow {
     Open,
     /// Quit from the tray menu.
     Quit,
+    /// The pointer rests on a tray icon: show the flyout as a hover panel,
+    /// without taking the focus, until the pointer leaves.
+    Peek,
 }
 
 /// The devices as the last poll left them.
@@ -232,7 +235,7 @@ mod tests {
 
     #[test]
     fn commands_round_trip_and_strangers_are_ignored() {
-        for message in [ToWindow::Click, ToWindow::Open, ToWindow::Quit] {
+        for message in [ToWindow::Click, ToWindow::Open, ToWindow::Quit, ToWindow::Peek] {
             assert_eq!(decode(MAGIC, &encode(&message)), Some(message));
         }
         assert_eq!(decode(MAGIC + 1, &encode(&ToWindow::Click)), None);

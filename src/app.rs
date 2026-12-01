@@ -37,6 +37,10 @@ const APP_NAME: &str = "Battery Tray";
 /// Space between the window edge and its contents.
 const GUTTER: i8 = 12;
 /// Where a flyout is drawn the first time, to learn its height.
+/// How often the hover panel looks for the pointer, and how long the pointer
+/// may be away from it before it closes.
+const PEEK_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+const PEEK_GRACE: std::time::Duration = std::time::Duration::from_millis(600);
 const OFF_SCREEN: [f32; 2] = [-20000.0, -20000.0];
 /// The lowest and highest warning level the user can set, in percent.
 const THRESHOLDS: std::ops::RangeInclusive<u8> = 5..=50;
@@ -147,6 +151,8 @@ pub struct App {
     /// The flyout has had the focus since it was shown, so losing it now
     /// means the user clicked elsewhere.
     had_focus: bool,
+    /// Since when the pointer has been away from the hover panel.
+    peek_outside: Option<std::time::Instant>,
     /// Windows 10: no rounded corners or border from Windows, so the window
     /// draws its own border.
     own_border: bool,
@@ -262,6 +268,7 @@ impl App {
             card_rects: HashMap::new(),
             seen_shown: 0,
             had_focus: false,
+            peek_outside: None,
             own_border: false,
             styled_dark: None,
             shots,
@@ -338,6 +345,7 @@ impl App {
         {
             let mut shared = lock(&self.shared);
             shared.window.mode = Mode::Hidden;
+            shared.window.peek = false;
             if blurred {
                 shared.window.blurred_at = Some(std::time::Instant::now());
             }
@@ -356,6 +364,7 @@ impl App {
         {
             let mut shared = lock(&self.shared);
             shared.window.mode = Mode::Pinned;
+            shared.window.peek = false;
         }
         if let Some(window) = self.window
             && self.shots.is_none()
@@ -1157,12 +1166,28 @@ impl eframe::App for App {
         if window.shown != self.seen_shown {
             self.seen_shown = window.shown;
             self.had_focus = false;
+            self.peek_outside = None;
         }
         if window.mode == Mode::Flyout && self.shots.is_none() {
             match ctx.input(|i| i.viewport().focused) {
                 Some(true) => self.had_focus = true,
                 Some(false) if self.had_focus => self.hide(true),
                 _ => {}
+            }
+        }
+        // The hover panel: a click in it makes it the flyout; it closes
+        // once the pointer has been away from it and the taskbar a while.
+        if window.mode == Mode::Flyout && window.peek && self.shots.is_none() {
+            ctx.request_repaint_after(PEEK_POLL);
+            if ctx.input(|i| i.viewport().focused) == Some(true) {
+                lock(&self.shared).window.peek = false;
+            } else if let Some(w) = self.window {
+                if flyout::pointer_near(w) {
+                    self.peek_outside = None;
+                } else if self.peek_outside.get_or_insert_with(std::time::Instant::now).elapsed() > PEEK_GRACE {
+                    self.peek_outside = None;
+                    self.hide(false);
+                }
             }
         }
 
