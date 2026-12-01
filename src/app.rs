@@ -380,12 +380,16 @@ impl App {
             {
                 self.page = Page::Devices;
             }
+            if self.page == Page::Devices {
+                let (mark, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                glyphs::brand_mark(ui.painter(), mark, p.text);
+            }
             ui.add_space(4.0);
             let title = match self.page {
                 Page::Devices => t.devices_title,
                 Page::Settings => t.settings_title,
             };
-            ui.label(RichText::new(title).font(FontId::new(18.0, theme::semibold())).color(p.text));
+            ui.label(RichText::new(title).font(FontId::new(19.0, theme::semibold())).color(p.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if mode == Mode::Pinned && (self.link.is_some() || self.shots.is_some()) {
                     if glyphs::button(ui, Glyph::Close, p.text, p.control_hover, t.close_window).clicked() {
@@ -444,8 +448,8 @@ impl App {
             return;
         }
         egui::Frame::new()
-            .fill(p.surface)
-            .stroke(Stroke::new(1.0, p.error))
+            .fill(p.error.gamma_multiply(0.12))
+            .stroke(Stroke::new(1.0, p.error.gamma_multiply(0.6)))
             .corner_radius(theme::CARD_RADIUS)
             .inner_margin(egui::Margin::symmetric(14, 10))
             .show(ui, |ui| {
@@ -469,6 +473,12 @@ impl App {
             State::Live(_) => p.text,
             _ => p.muted,
         };
+        // The device's own tone: its glyph tile and bar take it.
+        let tone = match state {
+            State::Live(level) => theme::level_colour(p, level, low(level), charging),
+            State::Off(_) => p.muted,
+            _ => p.accent,
+        };
         let has_history = device.live_level().is_some() || device.last_level.is_some();
         let expanded = has_history && self.expanded.contains(&device.id);
         let hovered = has_history && self.card_rects.get(&device.id).is_some_and(|r| ui.rect_contains_pointer(*r));
@@ -476,19 +486,20 @@ impl App {
             .fill(if hovered { p.control_hover } else { p.surface })
             .stroke(Stroke::new(1.0, p.border))
             .corner_radius(theme::CARD_RADIUS)
-            .inner_margin(egui::Margin::symmetric(12, 10));
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .shadow(theme::soft_shadow());
         let builder = egui::UiBuilder::new().sense(if has_history { Sense::click() } else { Sense::hover() });
         let response = ui
             .scope_builder(builder, |ui| {
                 frame.show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    self.card_top(ui, p, device, view, level_colour);
+                    self.card_top(ui, p, device, view, level_colour, tone);
                     match state {
                         State::Live(level) if device.parts.is_empty() => {
-                            level_bar(ui, p, level, if low(level) { p.error } else if charging { p.success } else { p.accent }, 6.0)
+                            level_bar(ui, p, level, tone, 8.0)
                         }
-                        State::Off(Some((level, _))) if device.parts.is_empty() => level_bar(ui, p, level, p.muted, 6.0),
+                        State::Off(Some((level, _))) if device.parts.is_empty() => level_bar(ui, p, level, p.muted, 8.0),
                         _ => {}
                     }
                     if !device.parts.is_empty() && matches!(state, State::Live(_) | State::Off(_)) {
@@ -517,13 +528,13 @@ impl App {
     }
 
     /// Glyph, name and status, and the level on the right.
-    fn card_top(&self, ui: &mut egui::Ui, p: Palette, device: &Device, view: &View, level_colour: Color32) {
+    fn card_top(&self, ui: &mut egui::Ui, p: Palette, device: &Device, view: &View, level_colour: Color32, tone: Color32) {
         let t = self.t;
         ui.horizontal(|ui| {
-            let (tile, kind) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+            let (tile, kind) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
             kind.on_hover_text(kind_label(device.kind, t));
-            ui.painter().rect_filled(tile, 8, p.accent_soft);
-            glyphs::kind(ui.painter(), tile.shrink(8.0), device.kind, p.accent);
+            ui.painter().rect_filled(tile, 12, tone.gamma_multiply(0.16));
+            glyphs::kind(ui.painter(), tile.shrink(10.0), device.kind, tone);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let shown = match device.state() {
                     State::Live(level) => Some(level),
@@ -533,7 +544,7 @@ impl App {
                 if let Some(level) = shown {
                     ui.label(
                         RichText::new(devices::level_text(level, device.precision, t))
-                            .font(FontId::new(20.0, theme::semibold()))
+                            .font(FontId::new(22.0, theme::semibold()))
                             .color(level_colour),
                     );
                 }
@@ -1028,7 +1039,7 @@ fn parts_bars(ui: &mut egui::Ui, p: Palette, parts: &[Part], precision: Precisio
                 glyphs::bolt(painter, bolt, p.success);
             }
             let bar = Rect::from_min_max(rect.left_bottom() - vec2(0.0, 5.0), rect.right_bottom());
-            let fill = if !live { p.muted } else if part.charging { p.success } else if low { p.error } else { p.accent };
+            let fill = if !live { p.muted } else if part.charging { p.success } else if low { p.error } else { theme::level_colour(p, part.level.unwrap_or(100), false, false) };
             match part.level {
                 Some(level) => paint_bar(painter, bar, p.track, level, fill),
                 None => {

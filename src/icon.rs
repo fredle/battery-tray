@@ -14,6 +14,7 @@
 //! size; everything else is plain geometry with 4x4 supersampling.
 
 use crate::devices::{Coarse, Precision};
+use crate::theme::CAUTION_LEVEL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
@@ -46,17 +47,25 @@ type Rgb = [u8; 3];
 /// Text and glyph colours for each taskbar, tuned for contrast on it.
 struct Colours {
     fg: Rgb,
+    /// Getting low, not yet warning.
+    caution: Rgb,
     low: Rgb,
     charging: Rgb,
 }
 
-const ON_DARK: Colours = Colours { fg: [255, 255, 255], low: [255, 99, 99], charging: [108, 214, 96] };
-const ON_LIGHT: Colours = Colours { fg: [28, 28, 28], low: [196, 43, 28], charging: [16, 124, 16] };
+const ON_DARK: Colours = Colours { fg: [255, 255, 255], caution: [255, 191, 64], low: [255, 99, 99], charging: [108, 214, 96] };
+const ON_LIGHT: Colours = Colours { fg: [28, 28, 28], caution: [178, 108, 0], low: [196, 43, 28], charging: [16, 124, 16] };
 
-/// The app tile's gradient, from the app icon.
-const TILE_TOP: Rgb = [60, 120, 255];
-const TILE_BOTTOM: Rgb = [37, 86, 217];
-const ARC_OUTER: Rgb = [196, 216, 255];
+/// The app icon's colours: an ink outline, a pale body and three cells, red,
+/// amber and green (assets/icon.svg).
+const INK: Rgb = [22, 34, 74];
+const BODY_TOP: Rgb = [250, 252, 255];
+const BODY_BOTTOM: Rgb = [214, 224, 247];
+const CELLS: [(Rgb, Rgb); 3] = [
+    ([255, 106, 110], [226, 52, 76]),
+    ([255, 200, 72], [245, 150, 12]),
+    ([62, 220, 138], [18, 164, 92]),
+];
 
 /// A canvas of coverage-blended colour.
 struct Canvas {
@@ -121,21 +130,6 @@ fn rounded(x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) -> impl Fn(f32, f32)
     }
 }
 
-/// On a ring of `radius` and `width` around (cx, cy), to the right of the
-/// centre between -`spread` and `spread` radians, with round ends.
-fn arc(cx: f32, cy: f32, radius: f32, width: f32, spread: f32) -> impl Fn(f32, f32) -> bool {
-    move |x, y| {
-        let (dx, dy) = (x - cx, y - cy);
-        let angle = dy.atan2(dx);
-        if angle.abs() <= spread {
-            return ((dx * dx + dy * dy).sqrt() - radius).abs() <= width / 2.0;
-        }
-        let end = spread * angle.signum();
-        let (ex, ey) = (cx + radius * end.cos(), cy + radius * end.sin());
-        (x - ex).powi(2) + (y - ey).powi(2) <= (width / 2.0).powi(2)
-    }
-}
-
 /// RGBA pixels, `size` x `size`, top row first.
 pub fn render(spec: &Spec, size: usize) -> Vec<u8> {
     let size = size.clamp(12, 256);
@@ -173,6 +167,7 @@ fn number(canvas: &mut Canvas, colours: &Colours, tone: Tone, text: &str, level:
     let (bar, text_height) = bar_layout(size);
     let text_colour = match tone {
         Tone::Low => colours.low,
+        Tone::Normal if level.is_some_and(|l| l <= CAUTION_LEVEL) => colours.caution,
         _ => colours.fg,
     };
     if let Some(mask) = text_mask(text, size as i32, text_height as i32) {
@@ -197,6 +192,7 @@ fn number(canvas: &mut Canvas, colours: &Colours, tone: Tone, text: &str, level:
     canvas.fill(rounded(x0, y0, x1, y1, bar / 2.0), |_| colours.fg, 0.3);
     if let Some(level) = level {
         let fill = match tone {
+            Tone::Normal if level <= CAUTION_LEVEL => colours.caution,
             Tone::Normal => colours.fg,
             Tone::Low => colours.low,
             Tone::Charging => colours.charging,
@@ -243,26 +239,27 @@ fn battery(canvas: &mut Canvas, colours: &Colours, tone: Tone, segments: u8) {
     }
 }
 
-/// The app icon: a blue tile, a half-full battery and two signal arcs
-/// (assets/icon.svg, on its 256 grid).
+/// The app icon: a free-standing battery, a pale body in an ink outline, with
+/// three cells, red, amber and green, for a tray that tells levels apart
+/// at a glance (assets/icon.svg, on its 256 grid).
 fn app(canvas: &mut Canvas) {
     let s = canvas.size as f32;
     let k = s / 256.0;
-    canvas.fill(rounded(0.0, 0.0, s, s, 56.0 * k), |t| mix(TILE_TOP, TILE_BOTTOM, t), 1.0);
-    // The SVG scales its glyph by 0.84 around the centre and shifts it 3 right.
-    let g = |v: f32| (128.0 + (v - 128.0) * 0.84) * k;
-    let gx = |v: f32| g(v + 3.0);
-    let line = 16.0 * 0.84 * k;
-    let white = [255, 255, 255];
-    let outer = rounded(gx(24.0) - line / 2.0, g(80.0) - line / 2.0, gx(152.0) + line / 2.0, g(176.0) + line / 2.0, 26.0 * 0.84 * k);
-    let inner = rounded(gx(24.0) + line / 2.0, g(80.0) + line / 2.0, gx(152.0) - line / 2.0, g(176.0) - line / 2.0, 10.0 * 0.84 * k);
-    canvas.fill(|x, y| outer(x, y) && !inner(x, y), |_| white, 1.0);
-    canvas.fill(rounded(gx(40.0), g(96.0), gx(92.0), g(160.0), 8.0 * 0.84 * k), |_| white, 1.0);
-    canvas.fill(rounded(gx(152.0), g(104.0), gx(176.0), g(152.0), 8.0 * 0.84 * k), |_| white, 1.0);
-    let width = 14.0 * 0.84 * k;
-    // Both arcs centre on (160, 128) of the SVG; about 50 degrees either side.
-    canvas.fill(arc(gx(160.0), g(128.0), 28.0 * 0.84 * k, width, 0.87), |_| white, 1.0);
-    canvas.fill(arc(gx(160.0), g(128.0), 56.0 * 0.84 * k, width, 0.87), |_| ARC_OUTER, 1.0);
+    let (ox, oy) = (-2.0, 0.0);
+    let r = |x0: f32, y0: f32, x1: f32, y1: f32, rad: f32| rounded((x0 + ox) * k, (y0 + oy) * k, (x1 + ox) * k, (y1 + oy) * k, rad * k);
+    let ink = |_| INK;
+    // The terminal, then the body's outline and face.
+    canvas.fill(r(206.0, 104.0, 244.0, 152.0, 14.0), ink, 1.0);
+    canvas.fill(r(14.0, 60.0, 222.0, 196.0, 42.0), ink, 1.0);
+    let face = |t: f32| mix(BODY_TOP, BODY_BOTTOM, ((t * s - 70.0 * k) / (116.0 * k)).clamp(0.0, 1.0));
+    canvas.fill(r(28.0, 74.0, 208.0, 182.0, 30.0), face, 1.0);
+    let width = 50.0;
+    for (i, (top, bottom)) in CELLS.into_iter().enumerate() {
+        let x0 = 40.0 + i as f32 * (width + 8.0);
+        let (y0, y1) = (88.0, 168.0);
+        let shade = move |t: f32| mix(top, bottom, ((t * s - (y0 + oy) * k) / (80.0 * k)).clamp(0.0, 1.0));
+        canvas.fill(r(x0, y0, x0 + width, y1, 14.0), shade, 1.0);
+    }
 }
 
 fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
@@ -453,7 +450,7 @@ mod tests {
     #[test]
     fn colour_follows_the_taskbar_and_the_state() {
         let size = 24;
-        let level = Look::Level(15, Precision::Percent);
+        let level = Look::Level(60, Precision::Percent);
         let dark = render(&spec(level, Tone::Normal, false), size);
         let light = render(&spec(level, Tone::Normal, true), size);
         assert!(count(&dark, ON_DARK.fg) > 0 && count(&dark, ON_LIGHT.fg) == 0);
@@ -477,14 +474,14 @@ mod tests {
     }
 
     #[test]
-    fn the_app_icon_is_a_blue_tile_with_a_white_battery() {
+    fn the_app_icon_is_a_free_standing_battery_with_three_coloured_cells() {
         for size in [16, 32] {
             let pixels = render(&spec(Look::App, Tone::Normal, true), size);
-            assert_eq!(pixel(&pixels, size, 0, 0)[3], 0, "rounded corner");
-            let middle_left = pixel(&pixels, size, 0, size / 2);
-            assert!(middle_left[2] > 200 && middle_left[0] < 80, "{middle_left:?}");
-            let white = pixels.chunks(4).filter(|p| p[0] > 220 && p[1] > 220 && p[2] > 220).count();
-            assert!(white > size, "{size}: {white}");
+            assert_eq!(pixel(&pixels, size, 0, 0)[3], 0, "corner is clear");
+            let near = |p: &[u8], c: Rgb| (0..3).all(|i| p[i].abs_diff(c[i]) < 60) && p[3] > 200;
+            for (top, _) in CELLS {
+                assert!(pixels.chunks(4).any(|p| near(p, top)), "{size}: {top:?}");
+            }
             assert_eq!(pixels, render(&spec(Look::App, Tone::Normal, false), size));
         }
     }
@@ -495,6 +492,34 @@ mod tests {
         assert_eq!(count(&pixels, ON_DARK.low), 0);
         assert!(pixels.chunks(4).any(|p| p[3] > 0));
         assert!(pixels.chunks(4).all(|p| p[3] < 250));
+    }
+
+    /// Writes assets/app.ico: `BT_ICO=assets/app.ico cargo test write_ico -- --ignored`
+    #[test]
+    #[ignore]
+    fn write_ico() {
+        let out = std::env::var("BT_ICO").expect("set BT_ICO");
+        let sizes = [16usize, 20, 24, 32, 40, 48, 64, 128, 256];
+        let mut pngs = Vec::new();
+        for size in sizes {
+            let pixels = render(&spec(Look::App, Tone::Normal, false), size);
+            let tmp = std::env::temp_dir().join(format!("bt-ico-{size}.png"));
+            crate::shots::write_png(&tmp, size, size, &pixels).unwrap();
+            pngs.push(std::fs::read(&tmp).unwrap());
+        }
+        let mut ico = vec![0u8, 0, 1, 0];
+        ico.extend((sizes.len() as u16).to_le_bytes());
+        let mut offset = 6 + 16 * sizes.len();
+        for (size, png) in sizes.iter().zip(&pngs) {
+            ico.extend([if *size >= 256 { 0 } else { *size as u8 }, if *size >= 256 { 0 } else { *size as u8 }, 0, 0, 1, 0, 32, 0]);
+            ico.extend((png.len() as u32).to_le_bytes());
+            ico.extend((offset as u32).to_le_bytes());
+            offset += png.len();
+        }
+        for png in pngs {
+            ico.extend(png);
+        }
+        std::fs::write(out, ico).unwrap();
     }
 
     /// Writes a sheet of icons on both taskbars to `BT_ICON_DIR`, to look at:

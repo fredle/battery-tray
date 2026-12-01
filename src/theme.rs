@@ -12,9 +12,9 @@ use eframe::egui::{
 use crate::i18n::Lang;
 
 /// Corner radius of cards.
-pub const CARD_RADIUS: u8 = 8;
+pub const CARD_RADIUS: u8 = 12;
 /// Corner radius of buttons and inputs.
-pub const CONTROL_RADIUS: u8 = 5;
+pub const CONTROL_RADIUS: u8 = 7;
 
 /// Font family for headings and the main button. Always defined; it falls
 /// back to the regular face when Segoe UI Semibold is missing.
@@ -42,6 +42,8 @@ pub struct Palette {
     /// Unchecked boxes and the slider's track.
     pub track: Color32,
     pub success: Color32,
+    /// A level that is getting low but has not warned yet.
+    pub caution: Color32,
     pub warn: Color32,
     pub error: Color32,
 }
@@ -49,38 +51,57 @@ pub struct Palette {
 // Windows 11's own flyout colours, with the app's blue as the accent
 // (lighter on dark, as Windows does with its accent).
 const LIGHT: Palette = Palette {
-    bg: Color32::from_rgb(243, 243, 243),
-    surface: Color32::from_rgb(251, 251, 251),
-    border: Color32::from_rgb(229, 229, 229),
-    text: Color32::from_rgb(27, 27, 27),
-    muted: Color32::from_rgb(96, 96, 96),
-    accent: Color32::from_rgb(37, 86, 217),
+    bg: Color32::from_rgb(238, 242, 248),
+    surface: Color32::from_rgb(255, 255, 255),
+    border: Color32::from_rgb(221, 227, 237),
+    text: Color32::from_rgb(22, 28, 45),
+    muted: Color32::from_rgb(95, 105, 125),
+    accent: Color32::from_rgb(49, 98, 238),
     on_accent: Color32::WHITE,
-    accent_soft: Color32::from_rgb(230, 238, 255),
+    accent_soft: Color32::from_rgb(228, 236, 255),
     control: Color32::from_rgb(255, 255, 255),
-    control_hover: Color32::from_rgb(240, 240, 240),
-    track: Color32::from_rgb(222, 222, 222),
-    success: Color32::from_rgb(15, 123, 15),
+    control_hover: Color32::from_rgb(233, 238, 247),
+    track: Color32::from_rgb(225, 230, 240),
+    success: Color32::from_rgb(14, 138, 74),
+    caution: Color32::from_rgb(240, 150, 10),
     warn: Color32::from_rgb(157, 93, 0),
-    error: Color32::from_rgb(196, 43, 28),
+    error: Color32::from_rgb(211, 47, 60),
 };
 
 const DARK: Palette = Palette {
-    bg: Color32::from_rgb(32, 32, 32),
-    surface: Color32::from_rgb(43, 43, 43),
-    border: Color32::from_rgb(58, 58, 58),
-    text: Color32::from_rgb(255, 255, 255),
-    muted: Color32::from_rgb(170, 170, 170),
-    accent: Color32::from_rgb(122, 162, 255),
-    on_accent: Color32::from_rgb(16, 24, 48),
-    accent_soft: Color32::from_rgb(44, 52, 74),
-    control: Color32::from_rgb(55, 55, 55),
-    control_hover: Color32::from_rgb(65, 65, 65),
-    track: Color32::from_rgb(72, 72, 72),
-    success: Color32::from_rgb(108, 203, 95),
+    bg: Color32::from_rgb(22, 26, 35),
+    surface: Color32::from_rgb(32, 37, 49),
+    border: Color32::from_rgb(48, 55, 70),
+    text: Color32::from_rgb(244, 247, 252),
+    muted: Color32::from_rgb(150, 160, 180),
+    accent: Color32::from_rgb(120, 160, 255),
+    on_accent: Color32::from_rgb(12, 20, 46),
+    accent_soft: Color32::from_rgb(38, 50, 84),
+    control: Color32::from_rgb(42, 48, 62),
+    control_hover: Color32::from_rgb(52, 59, 76),
+    track: Color32::from_rgb(50, 57, 74),
+    success: Color32::from_rgb(84, 214, 140),
+    caution: Color32::from_rgb(255, 190, 60),
     warn: Color32::from_rgb(252, 200, 90),
-    error: Color32::from_rgb(255, 153, 164),
+    error: Color32::from_rgb(255, 128, 140),
 };
+
+/// At or under this level a battery that is not yet low shows amber.
+pub const CAUTION_LEVEL: u8 = 35;
+
+/// The colour of a level: red when low, green while charging, amber when
+/// getting there, the accent otherwise. The tray icons use the same bands.
+pub fn level_colour(p: Palette, level: u8, low: bool, charging: bool) -> Color32 {
+    if charging {
+        p.success
+    } else if low {
+        p.error
+    } else if level <= CAUTION_LEVEL {
+        p.caution
+    } else {
+        p.accent
+    }
+}
 
 /// A value under HKCU's Personalize key: 1 for light, 0 for dark.
 fn personalize(value: windows::core::PCWSTR) -> Option<bool> {
@@ -287,6 +308,12 @@ pub fn card(p: Palette) -> egui::Frame {
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(14, 12))
+        .shadow(soft_shadow())
+}
+
+/// The faint lift under cards.
+pub fn soft_shadow() -> egui::Shadow {
+    egui::Shadow { offset: [0, 1], blur: 6, spread: 0, color: Color32::from_black_alpha(22) }
 }
 
 /// The one filled button on the screen: the thing to press next.

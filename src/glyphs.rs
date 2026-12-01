@@ -194,3 +194,28 @@ mod tests {
         assert!((arc[0].x - 40.0).abs() < 1e-3 && (arc.last().unwrap().x - 20.0).abs() < 1e-3);
     }
 }
+
+/// The app's mark: a battery of three cells, red, amber and green, the same
+/// picture as the app icon. `ink` is the body's outline.
+pub fn brand_mark(painter: &Painter, rect: Rect, ink: Color32) {
+    let side = rect.width().min(rect.height());
+    let unit = side / 20.0;
+    let c = rect.center();
+    let body = Rect::from_center_size(c - vec2(0.6 * unit, 0.0), vec2(17.0 * unit, 11.0 * unit));
+    painter.rect_stroke(body, 3.2 * unit, Stroke::new((1.4 * unit).max(1.0), ink), egui::StrokeKind::Inside);
+    let nub = Rect::from_center_size(egui::pos2(body.right() + 1.0 * unit, c.y), vec2(2.0 * unit, 4.4 * unit));
+    painter.rect_filled(nub, 1.0 * unit, ink);
+    let cells = [
+        Color32::from_rgb(236, 74, 84),
+        Color32::from_rgb(250, 168, 28),
+        Color32::from_rgb(40, 190, 110),
+    ];
+    let pad = 2.5 * unit;
+    let inner = body.shrink(pad);
+    let gap = 0.9 * unit;
+    let w = (inner.width() - 2.0 * gap) / 3.0;
+    for (i, colour) in cells.into_iter().enumerate() {
+        let x = inner.left() + i as f32 * (w + gap);
+        painter.rect_filled(Rect::from_min_size(egui::pos2(x, inner.top()), vec2(w, inner.height())), 1.2 * unit, colour);
+    }
+}
