@@ -16,7 +16,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData, HidD_GetAttributes,
-    HidD_GetHidGuid, HidD_GetPreparsedData, HidP_GetCaps, PHIDP_PREPARSED_DATA,
+    HidD_GetFeature, HidD_GetHidGuid, HidD_GetPreparsedData, HidP_GetCaps, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -232,6 +232,14 @@ impl Device {
             buffer: vec![0u8; info.input_len.max(1)].into_boxed_slice(),
             pending: false,
         })
+    }
+
+    /// Reads one feature report (`id` first byte, `len` bytes in all).
+    /// Synchronous, so only for a device known to be answering.
+    pub fn get_feature(&mut self, id: u8, len: usize) -> Option<Vec<u8>> {
+        let mut data = vec![0u8; len];
+        data[0] = id;
+        unsafe { HidD_GetFeature(self.handle.0, data.as_mut_ptr().cast(), len as u32) }.then_some(data)
     }
 
     /// Sends one output report, padded to the collection's report length.

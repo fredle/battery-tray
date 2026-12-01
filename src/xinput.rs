@@ -22,7 +22,14 @@
 //!
 //! A wired controller (XInput says "wired": no battery to report) gets a
 //! card saying it does not report a level, so it is not mistaken for a
-//! missing one.
+//! missing one. The exception is a controller with a rechargeable pack on a
+//! USB cable: XInput still says "wired", but `Windows.Gaming.Input` can have
+//! the pack's percentage and charging state. When exactly one wired pad and
+//! exactly one `Gamepad` are present they are the same controller, and that
+//! report is used; with more than one it is not known which is which, so
+//! none is used. (Unlike XInput, `Windows.Gaming.Input` is only documented to
+//! deliver *input* to a focused app; whether the battery report has the same
+//! rule needs a real pack to find out, see `gaming_input_for_real`.)
 
 use windows::Win32::UI::Input::XboxController::{
     BATTERY_DEVTYPE_GAMEPAD, BATTERY_LEVEL_EMPTY, BATTERY_LEVEL_FULL, BATTERY_LEVEL_LOW,
@@ -106,6 +113,35 @@ fn reading(pad: &Pad) -> Reading {
     r
 }
 
+/// A battery report as a percentage, or `None` when it has no capacity.
+pub fn percent(remaining: Option<i32>, full: Option<i32>) -> Option<u8> {
+    let (remaining, full) = (remaining?, full?);
+    if full <= 0 || remaining < 0 {
+        return None;
+    }
+    Some((remaining as i64 * 100 / full as i64).clamp(0, 100) as u8)
+}
+
+/// The battery of the only `Windows.Gaming.Input` gamepad: its percentage and
+/// whether it is charging. `None` when there is not exactly one gamepad or it
+/// has no battery to report.
+fn gaming_input_battery() -> Option<(u8, bool)> {
+    use windows::Gaming::Input::Gamepad;
+    use windows::System::Power::BatteryStatus;
+    let pads = Gamepad::Gamepads().ok()?;
+    if pads.Size().ok()? != 1 {
+        return None;
+    }
+    let report = pads.GetAt(0).ok()?.TryGetBatteryReport().ok()?;
+    let status = report.Status().ok()?;
+    if status == BatteryStatus::NotPresent {
+        return None;
+    }
+    let remaining = report.RemainingCapacityInMilliwattHours().ok().and_then(|r| r.Value().ok());
+    let full = report.FullChargeCapacityInMilliwattHours().ok().and_then(|r| r.Value().ok());
+    Some((percent(remaining, full)?, status == BatteryStatus::Charging))
+}
+
 /// Whether a Bluetooth reading looks like an Xbox controller.
 fn is_xbox(r: &Reading) -> bool {
     matches!(r.transport, Transport::Bluetooth | Transport::Le)
@@ -135,10 +171,19 @@ pub fn attach(readings: &mut Vec<Reading>, pads: Vec<Pad>) {
         }
         merged_slot = Some(pad.slot);
     }
+    let one_wired = pads.iter().filter(|p| p.wired()).count() == 1;
     for pad in &pads {
-        if Some(pad.slot) != merged_slot {
-            readings.push(reading(pad));
+        if Some(pad.slot) == merged_slot {
+            continue;
         }
+        let mut r = reading(pad);
+        if pad.wired() && one_wired {
+            if let Some((level, charging)) = gaming_input_battery() {
+                r.battery = Battery::Level(level);
+                r.charging = Some(charging);
+            }
+        }
+        readings.push(r);
     }
 }
 
@@ -170,6 +215,28 @@ mod tests {
         assert_eq!(wired.battery, Battery::NotReported);
         assert_eq!(wired.transport, Transport::Usb);
         assert_eq!(wired.id, "xinput-1");
+    }
+
+    #[test]
+    fn a_battery_report_is_a_percentage_only_with_a_capacity() {
+        assert_eq!(percent(Some(500), Some(1000)), Some(50));
+        assert_eq!(percent(Some(1200), Some(1000)), Some(100));
+        assert_eq!(percent(Some(0), Some(1000)), Some(0));
+        assert_eq!(percent(None, Some(1000)), None);
+        assert_eq!(percent(Some(5), Some(0)), None);
+    }
+
+    /// What `Windows.Gaming.Input` says about the controller plugged in now.
+    /// `cargo test gaming_input_for_real -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn gaming_input_for_real() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        println!("xinput: {:?}", read());
+        println!("gaming input: {:?}", gaming_input_battery());
     }
 
     fn xbox_bt(id: &str) -> Reading {

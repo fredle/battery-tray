@@ -15,13 +15,17 @@
 //!
 //! Over Bluetooth both controllers start in a basic mode (report 0x01,
 //! without the battery) and only switch to the full reports when a program
-//! asks for a feature report. Asking would change what other programs and
-//! games get from the controller, so this module never does: a controller in
-//! basic mode is shown as not reporting its level (Steam or DS4Windows
-//! running switches it, and then the level shows).
+//! asks for the calibration feature report (Steam, DS4Windows and Linux's
+//! driver all do). Without that there is no level to show, and people asked
+//! for one, so a controller found in basic mode is asked once (and again at
+//! most every five minutes if that fails). It stays in full mode until it
+//! disconnects; Windows still gets the same input from it.
 //!
-//! Collections are opened read-only and nothing is ever sent.
+//! Collections are opened read-only; the feature-report read is the only
+//! request made, and nothing is ever written.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::devices::{Battery, Kind, Precision, Reading, Transport};
@@ -100,6 +104,43 @@ pub fn parse(model: Model, bluetooth: bool, dongle: bool, report: &[u8]) -> Opti
 /// a second, so this is only reached when one is not sending at all.
 const WAIT: Duration = Duration::from_millis(150);
 
+/// The calibration feature report, the same id and size on both controllers
+/// over Bluetooth (as `hid-playstation` reads it). Asking for it is what
+/// switches the controller to its full reports.
+const CALIBRATION_REPORT: u8 = 0x05;
+const CALIBRATION_LEN: usize = 41;
+
+/// A controller is asked to switch at most this often, so one that refuses
+/// is not poked on every poll.
+const SWITCH_RETRY: Duration = Duration::from_secs(300);
+
+fn may_switch(address: &str) -> bool {
+    static LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let map = last.get_or_insert_with(HashMap::new);
+    let now = Instant::now();
+    match map.get(address) {
+        Some(at) if now.duration_since(*at) < SWITCH_RETRY => false,
+        _ => {
+            map.insert(address.to_string(), now);
+            true
+        }
+    }
+}
+
+/// The first report a controller sends that this module knows.
+fn first_report(device: &mut Device, model: Model, bluetooth: bool, dongle: bool, deadline: Instant) -> Option<Report> {
+    let until = (Instant::now() + WAIT).min(deadline);
+    // A few reports in, in case the first is not the kind we know.
+    for _ in 0..4 {
+        let report = device.read(until)?;
+        if let Some(parsed) = parse(model, bluetooth, dongle, &report) {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
 pub fn read(infos: &[Info], deadline: Instant) -> Vec<Reading> {
     let mut readings: Vec<Reading> = Vec::new();
     for info in infos {
@@ -114,14 +155,14 @@ pub fn read(infos: &[Info], deadline: Instant) -> Vec<Reading> {
         if Instant::now() < deadline
             && let Some(mut device) = Device::open(info, false)
         {
-            let until = (Instant::now() + WAIT).min(deadline);
-            // A few reports in, in case the first is not the kind we know.
-            for _ in 0..4 {
-                let Some(report) = device.read(until) else { break };
-                if let Some(parsed) = parse(model, bluetooth, dongle, &report) {
-                    result = Some(parsed);
-                    break;
-                }
+            result = first_report(&mut device, model, bluetooth, dongle, deadline);
+            if result == Some(Report::Basic)
+                && let Some(address) = &info.address
+                && may_switch(address)
+                && device.get_feature(CALIBRATION_REPORT, CALIBRATION_LEN).is_some()
+            {
+                // Now in full mode: read again for the level.
+                result = first_report(&mut device, model, bluetooth, dongle, deadline).or(result);
             }
         }
         if result == Some(Report::NoController) {
