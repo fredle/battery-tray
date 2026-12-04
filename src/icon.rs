@@ -22,7 +22,12 @@ pub enum Look {
     Level(u8, Precision),
     /// A device that has no level right now.
     NoLevel,
-    /// The app's own icon.
+    /// No device to show at all: a hollow battery with a dash, in the
+    /// taskbar's colour, so it reads as "nothing connected", not a level.
+    Empty,
+    /// The app's own icon (the .ico and the icon sheets; the tray uses
+    /// `Empty` when there is nothing to show).
+    #[cfg_attr(not(test), allow(dead_code))]
     App,
 }
 
@@ -137,6 +142,7 @@ pub fn render(spec: &Spec, size: usize) -> Vec<u8> {
     let mut canvas = Canvas::new(size);
     match spec.look {
         Look::App => app(&mut canvas),
+        Look::Empty => empty(&mut canvas, colours),
         Look::Level(level, Precision::Coarse) => {
             let segments = match Coarse::from_level(level) {
                 Coarse::VeryLow => 0,
@@ -237,6 +243,27 @@ fn battery(canvas: &mut Canvas, colours: &Colours, tone: Tone, segments: u8) {
         let left = ix0 + f32::from(i) * (width + gap);
         canvas.fill(rounded(left, iy0, left + width, iy1, 0.4 * unit), |_| fill, 1.0);
     }
+}
+
+/// Nothing connected: the battery outline of `battery`, a little faded, with
+/// no cells and a short dash in the middle.
+fn empty(canvas: &mut Canvas, colours: &Colours) {
+    let s = canvas.size as f32;
+    let unit = s / 16.0;
+    let line = unit.round().max(1.0);
+    let alpha = 0.75;
+    let (x0, x1) = ((0.5 * unit).round(), (s - 2.5 * unit).round());
+    let (y0, y1) = ((3.5 * unit).round(), (s - 3.5 * unit).round());
+    let outer = rounded(x0, y0, x1, y1, 2.0 * unit);
+    let inner = rounded(x0 + line, y0 + line, x1 - line, y1 - line, (2.0 * unit - line).max(0.5));
+    let (t0, t1) = ((s / 2.0 - 2.0 * unit).round(), (s / 2.0 + 2.0 * unit).round());
+    let terminal = rounded(x1 + (0.5 * unit).round(), t0, x1 + (2.0 * unit).round(), t1, 0.8 * unit);
+    let (mid, half) = ((x0 + x1) / 2.0, ((x1 - x0) * 0.22).max(2.0));
+    let thick = line.max((1.5 * unit).round());
+    let cy = ((y0 + y1) / 2.0 - thick / 2.0).round();
+    let dash = rounded((mid - half).round(), cy, (mid + half).round(), cy + thick, thick / 2.0);
+    // One pass, so overlapping edges are not painted twice.
+    canvas.fill(|x, y| (outer(x, y) && !inner(x, y)) || terminal(x, y) || dash(x, y), |_| colours.fg, alpha);
 }
 
 /// The app icon: a free-standing battery, a pale body in an ink outline, with
@@ -540,6 +567,7 @@ mod tests {
             (Look::Level(60, Precision::Coarse), Tone::Normal),
             (Look::Level(100, Precision::Coarse), Tone::Charging),
             (Look::NoLevel, Tone::Normal),
+            (Look::Empty, Tone::Normal),
             (Look::App, Tone::Normal),
         ];
         for (light, background) in [(false, [32u8, 32, 32]), (true, [238, 238, 238])] {

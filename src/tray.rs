@@ -437,7 +437,7 @@ pub(crate) fn look(device: &Device, rules: &Rules, light_taskbar: bool) -> Spec 
     let (look, tone) = match device.state() {
         DeviceState::Live(level) => (Look::Level(level, device.precision), tone(level)),
         // Picked automatically and never had a level: nothing to say yet.
-        _ if !rules.tray.contains(&device.id) && device.last_level.is_none() => (Look::App, Tone::Normal),
+        _ if !rules.tray.contains(&device.id) && device.last_level.is_none() => (Look::Empty, Tone::Normal),
         _ => (Look::NoLevel, Tone::Normal),
     };
     Spec { look, tone, light_taskbar }
@@ -452,7 +452,7 @@ pub fn plan(devices: &[Device], rules: &Rules, light_taskbar: bool, t: &Strings)
         return vec![Planned {
             id: FIRST_ICON,
             device: None,
-            spec: Spec { look: Look::App, tone: Tone::Normal, light_taskbar },
+            spec: Spec { look: Look::Empty, tone: Tone::Normal, light_taskbar },
             tip: t.tray_none.to_owned(),
         }];
     }
@@ -617,7 +617,10 @@ fn menu(window: HWND) {
         let state = state.as_ref()?;
         let shared = lock(&state.shared);
         let t = shared.lang.strings();
-        let lines: Vec<String> = shared.devices.iter().map(|d| devices::summary_line(d, t)).collect();
+        let mut lines: Vec<String> = shared.devices.iter().map(|d| devices::summary_line(d, t)).collect();
+        if lines.is_empty() {
+            lines.push(t.tray_none.to_owned());
+        }
         Some((lines, t.tray_open, t.tray_quit))
     }) else {
         return;
@@ -907,11 +910,11 @@ mod tests {
             assert_eq!(plan(&list, &rules, false, t).len(), 1);
         }
         let none = plan(&[], &rules, false, t);
-        assert_eq!((none[0].id, none[0].spec.look, none[0].tip.as_str()), (1, Look::App, t.tray_none));
-        // Only a device that never reported a level, not chosen: the app icon.
+        assert_eq!((none[0].id, none[0].spec.look, none[0].tip.as_str()), (1, Look::Empty, t.tray_none));
+        // Only a device that never reported a level, not chosen: the empty battery.
         let mut silent = Vec::new();
         devices::apply(&mut silent, vec![Reading::new("old", "Old", Kind::Keyboard, Transport::Bluetooth)], 1, &rules, true);
-        assert_eq!(plan(&silent, &Rules::default(), false, t)[0].spec.look, Look::App);
+        assert_eq!(plan(&silent, &Rules::default(), false, t)[0].spec.look, Look::Empty);
         // Chosen, but off: a dash.
         let chosen = Rules { tray: vec!["old".into()], ..Rules::default() };
         assert_eq!(plan(&silent, &chosen, false, t)[0].spec.look, Look::NoLevel);

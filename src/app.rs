@@ -48,6 +48,8 @@ const THRESHOLDS: std::ops::RangeInclusive<u8> = 5..=50;
 const GRAPH_SPAN: u64 = 7 * 86_400;
 /// Where "Open taskbar settings" goes.
 const TASKBAR_SETTINGS: &str = "ms-settings:taskbar";
+/// Where "Open Bluetooth settings" goes, to pair or turn a device on.
+const BLUETOOTH_SETTINGS: &str = "ms-settings:bluetooth";
 
 /// The app as it starts: the resident tray process (`tray.rs`), or with
 /// `--ui` the window process, or with `--shots` the screenshot mode.
@@ -638,8 +640,20 @@ impl App {
                 .inner_margin(egui::Margin::same(20))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let text = if polled { t.no_devices } else { t.searching };
-                    ui.label(RichText::new(text).color(p.muted));
+                    if !polled {
+                        ui.label(RichText::new(t.searching).color(p.muted));
+                        return;
+                    }
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.label(RichText::new(t.tray_none).strong().color(p.text));
+                    ui.label(RichText::new(t.no_devices).color(p.muted));
+                    ui.add_space(4.0);
+                    let button = egui::Button::new(RichText::new(t.open_bluetooth).small().color(p.on_accent))
+                        .fill(p.accent)
+                        .stroke(Stroke::NONE);
+                    if ui.add(button).clicked() {
+                        open(BLUETOOTH_SETTINGS);
+                    }
                 });
             return;
         }
