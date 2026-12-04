@@ -3,6 +3,7 @@ import { createPrivateKey, sign } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pickLanguage, texts } from './i18n.ts';
+import { Analytics, type MetricDef } from './analytics.ts';
 
 // The licence server. It keeps no database: a licence key is the buyer's
 // email signed with Ed25519, so the paid Stripe checkout session is the only
@@ -21,14 +22,35 @@ export interface Deps {
   fetchSession: (id: string) => Promise<CheckoutSession | null>;
   /** Ed25519 private key that signs licence keys. */
   signingKey: () => KeyObject;
+  /** Usage analytics (see analytics.ts). Optional so tests can leave it out. */
+  analytics?: Analytics;
+  /** ANALYTICS_TOKEN: bearer token for GET /internal/analytics (404 when unset). */
+  analyticsToken?: string;
 }
+
+// What this server reports to the admin dashboard (README "Analytics").
+export const METRICS: MetricDef[] = [
+  { key: 'buy_clicks', label: 'Buy clicks', kind: 'counter', description: '/buy redirects to the Stripe payment link (crawlers excluded).' },
+  { key: 'buy_unavailable', label: 'Buy while not on sale', kind: 'counter', description: '/buy hit with no payment link configured.' },
+  { key: 'purchases', label: 'Purchases', kind: 'active', description: 'Distinct paid checkout sessions whose licence key was shown.' },
+  { key: 'keys_shown', label: 'Licence key page views', kind: 'counter', description: 'Thanks page shown with a key (includes reopened links).' },
+  { key: 'thanks_incomplete', label: 'Thanks without session', kind: 'counter', description: 'Thanks page opened with a missing or malformed session id.' },
+  { key: 'thanks_unpaid', label: 'Thanks unpaid/unknown', kind: 'counter', description: 'Session not paid, unknown to Stripe, or without an email.' },
+  { key: 'stripe_errors', label: 'Stripe lookup failures', kind: 'counter', description: 'Loading the checkout session from Stripe failed.' },
+];
+
+export function newAnalytics(path: string, log?: (msg: string, extra?: Record<string, unknown>) => void): Analytics {
+  return new Analytics(path, { app: 'battery-tray', metrics: METRICS, ...(log ? { log } : {}) });
+}
+
+const BOT = /bot|crawl|spider|slurp|preview|facebookexternalhit|curl|wget|python|node-fetch|undici/i;
 
 const KEY_PREFIX = 'BTT1';
 const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]{10,200}$/;
 
 let cachedKey: KeyObject | undefined;
 
-const defaults: Deps = {
+export const defaults: Deps = {
   paymentLink: process.env.PAYMENT_LINK_URL ?? '',
   signingKey: () =>
     (cachedKey ??= createPrivateKey(
@@ -56,13 +78,19 @@ export async function handle(
   res: ServerResponse,
   deps: Deps = defaults,
 ): Promise<void> {
+  if (deps.analytics?.serve(req, res, deps.analyticsToken)) return;
+  const an = deps.analytics;
   const url = new URL(req.url ?? '/', 'http://localhost');
   if (req.method !== 'GET') return json(res, 404, { error: 'not found' });
 
   if (url.pathname === '/healthz') return json(res, 200, { ok: true });
 
   if (url.pathname === '/buy') {
-    if (!deps.paymentLink) return json(res, 503, { error: 'not on sale yet' });
+    if (!deps.paymentLink) {
+      an?.count('buy_unavailable');
+      return json(res, 503, { error: 'not on sale yet' });
+    }
+    if (!BOT.test(req.headers['user-agent'] ?? '')) an?.count('buy_clicks');
     res.writeHead(302, { location: deps.paymentLink });
     res.end();
     return;
@@ -73,14 +101,21 @@ export async function handle(
     const t = texts[lang];
     const id = url.searchParams.get('session_id') ?? '';
     if (!SESSION_ID.test(id)) {
+      an?.count('thanks_incomplete');
       return page(res, 400, lang, t.incompleteTitle, escapeHtml(t.incompleteBody));
     }
-    const session = await deps.fetchSession(id);
+    const session = await deps.fetchSession(id).catch((error: unknown) => {
+      an?.count('stripe_errors');
+      throw error;
+    });
     const email = session?.customer_details?.email?.trim().toLowerCase();
     if (!session || session.payment_status !== 'paid' || !email) {
+      an?.count('thanks_unpaid');
       return page(res, 402, lang, t.notPaidTitle, escapeHtml(t.notPaidBody));
     }
     const key = issueKey(email, deps.signingKey());
+    an?.count('keys_shown');
+    an?.active('purchases', id);
     return page(
       res,
       200,

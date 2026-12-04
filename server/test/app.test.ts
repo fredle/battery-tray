@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { generateKeyPairSync, verify } from 'node:crypto';
-import { handle, issueKey, escapeHtml } from '../src/app.ts';
+import { handle, issueKey, escapeHtml, newAnalytics } from '../src/app.ts';
 import type { CheckoutSession, Deps } from '../src/app.ts';
 import { pickLanguage, texts } from '../src/i18n.ts';
 
@@ -28,6 +28,50 @@ async function withServer(
     server.close();
   }
 }
+
+test('analytics: buys, purchases and failures are counted; the report needs the token', async () => {
+  const analytics = newAnalytics(':memory:', () => {});
+  const deps: Deps = {
+    paymentLink: 'https://buy.stripe.com/test_123',
+    signingKey: () => privateKey,
+    fetchSession: async (id) => {
+      if (id === 'cs_test_boom0000000') throw new Error('stripe down');
+      return id === SESSION ? { payment_status: 'paid', customer_details: { email: 'a@b.c' } } : null;
+    },
+    analytics,
+    analyticsToken: 's3cret',
+  };
+  const handler = analytics.wrap((req, res) => handle(req, res, deps));
+  const server = createServer((req, res) => void handler(req, res).catch(() => res.writeHead(500).end()));
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    await fetch(`${base}/buy`, { redirect: 'manual', headers: { 'user-agent': 'Mozilla/5.0' } });
+    await fetch(`${base}/buy`, { redirect: 'manual', headers: { 'user-agent': 'Googlebot/2.1' } });
+    await fetch(`${base}/thanks?session_id=${SESSION}`);
+    await fetch(`${base}/thanks?session_id=${SESSION}`);
+    await fetch(`${base}/thanks?session_id=cs_test_unknown000000`);
+    await fetch(`${base}/thanks?session_id=cs_test_boom0000000`).catch(() => {});
+    await fetch(`${base}/thanks`);
+    assert.equal((await fetch(`${base}/internal/analytics`)).status, 401);
+    const res = await fetch(`${base}/internal/analytics`, { headers: { authorization: 'Bearer s3cret' } });
+    assert.equal(res.status, 200);
+    const totals = ((await res.json()) as { totals: Record<string, { today: number }> }).totals;
+    const today = Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, v.today]));
+    assert.deepEqual(today, {
+      buy_clicks: 1,
+      buy_unavailable: 0,
+      purchases: 1,
+      keys_shown: 2,
+      thanks_incomplete: 1,
+      thanks_unpaid: 1,
+      stripe_errors: 1,
+    });
+  } finally {
+    server.close();
+    analytics.close();
+  }
+});
 
 test('healthz answers ok', async () => {
   await withServer({}, async (origin) => {
