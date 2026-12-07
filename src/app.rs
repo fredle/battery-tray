@@ -348,6 +348,7 @@ impl App {
             let mut shared = lock(&self.shared);
             shared.window.mode = Mode::Hidden;
             shared.window.peek = false;
+            shared.peek_device = None;
             if blurred {
                 shared.window.blurred_at = Some(std::time::Instant::now());
             }
@@ -367,6 +368,7 @@ impl App {
             let mut shared = lock(&self.shared);
             shared.window.mode = Mode::Pinned;
             shared.window.peek = false;
+            shared.peek_device = None;
         }
         if let Some(window) = self.window
             && self.shots.is_none()
@@ -451,6 +453,39 @@ impl App {
             });
     }
 
+    /// In the hover panel: which device the icon under the pointer is, and
+    /// a button to open the window.
+    fn icon_banner(&mut self, ui: &mut egui::Ui, p: Palette, devices: &[Device], view: &View) {
+        let t = self.t;
+        if !view.from_icon {
+            return;
+        }
+        let Some(device) = view.peek_device.as_ref().and_then(|id| devices.iter().find(|d| &d.id == id)) else { return };
+        egui::Frame::new()
+            .fill(p.accent_soft)
+            .stroke(Stroke::new(1.0, p.accent))
+            .corner_radius(theme::CARD_RADIUS)
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new(t.icon_for).small().color(p.muted));
+                        ui.label(RichText::new(&device.name).font(FontId::new(16.0, theme::semibold())).color(p.text));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let open = egui::Button::new(RichText::new(t.open_app).small().color(p.on_accent))
+                            .fill(p.accent)
+                            .stroke(Stroke::NONE);
+                        if ui.add(open).clicked() {
+                            self.pin();
+                        }
+                    });
+                });
+            });
+    }
+
     /// One line per device that is low right now and gets warnings.
     fn low_banner(&self, ui: &mut egui::Ui, p: Palette, devices: &[Device], rules: &Rules) {
         let t = self.t;
@@ -495,7 +530,11 @@ impl App {
         let hovered = has_history && self.card_rects.get(&device.id).is_some_and(|r| ui.rect_contains_pointer(*r));
         let frame = egui::Frame::new()
             .fill(if hovered { p.control_hover } else { p.surface })
-            .stroke(Stroke::new(1.0, p.border))
+            .stroke(if view.from_icon && view.peek_device.as_deref() == Some(device.id.as_str()) {
+                Stroke::new(2.0, p.accent)
+            } else {
+                Stroke::new(1.0, p.border)
+            })
             .corner_radius(theme::CARD_RADIUS)
             .inner_margin(egui::Margin::symmetric(14, 12))
             .shadow(theme::soft_shadow());
@@ -631,6 +670,7 @@ impl App {
         if !self.settings.pin_hint_done && (self.link.is_some() || self.shots.is_some()) {
             self.pin_hint(ui, p);
         }
+        self.icon_banner(ui, p, devices, view);
         self.low_banner(ui, p, devices, &view.rules);
         if devices.is_empty() {
             egui::Frame::new()
@@ -897,6 +937,10 @@ struct View {
     estimates: HashMap<String, u64>,
     /// History of the expanded cards.
     graphs: HashMap<String, Vec<Sample>>,
+    /// The device whose tray icon opened the hover panel.
+    peek_device: Option<String>,
+    /// The window is the hover panel or the flyout it became.
+    from_icon: bool,
 }
 
 /// Widths of the per-device table's columns.
@@ -1162,7 +1206,8 @@ impl eframe::App for App {
                 HashMap::new()
             };
             let graphs = self.expanded.iter().map(|id| (id.clone(), shared.history.samples(id).to_vec())).collect();
-            let view = View { now, rules: shared.rules.clone(), insights, estimates, graphs };
+            let from_icon = shared.peek_device.is_some();
+            let view = View { now, rules: shared.rules.clone(), insights, estimates, graphs, peek_device: shared.peek_device.clone(), from_icon };
             (shared.devices.clone(), shared.polled, shared.window, view)
         };
         // A device whose name needs the symbol font paired while open.

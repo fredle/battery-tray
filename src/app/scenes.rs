@@ -16,7 +16,7 @@ use crate::history::History;
 
 /// The clock the scenes are set at.
 pub const NOW: u64 = 1_764_000_000;
-pub const COUNT: usize = 11;
+pub const COUNT: usize = 12;
 
 const H: u64 = 3600;
 
@@ -190,6 +190,13 @@ pub fn set_up(app: &mut App, scene: usize, ctx: &egui::Context) {
             app.settings.set_tray_list(vec![MOUSE.into(), AIRPODS.into()]);
             setup = clean(15, FOUR);
         }
+        // The hover panel over the mouse's tray icon: which device it is,
+        // and the button that opens the window.
+        11 => {
+            app.settings.pin_hint_done = true;
+            app.settings.set_tray_list(vec![MOUSE.into(), AIRPODS.into()]);
+            setup = clean(15, FOUR);
+        }
         // Unlocked: the week and the time left of a device that is fine.
         _ => {
             app.licensed_to = licensed;
@@ -223,5 +230,6 @@ pub fn set_up(app: &mut App, scene: usize, ctx: &egui::Context) {
     shared.history = history(setup.mouse_now);
     shared.rules = rules;
     shared.polled = true;
+    shared.peek_device = (scene == 11).then(|| MOUSE.to_owned());
     shared.window.mode = if app.shot_flyout || app.stage.is_some() { Mode::Flyout } else { Mode::Pinned };
 }

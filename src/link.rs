@@ -232,7 +232,7 @@ fn handle_inbox(link: HWND) {
         match message {
             ToWindow::Click => tray_click(&shared, main),
             ToWindow::Open => open_pinned(&shared, main),
-            ToWindow::Peek => peek(&shared, main),
+            ToWindow::Peek(device) => peek(&shared, main, device),
             ToWindow::Quit => quit(link),
             ToWindow::State(_) => {}
         }
@@ -269,7 +269,7 @@ fn tray_click(shared: &SharedState, main: isize) {
 
 /// The pointer rests on a tray icon: the hover panel, if nothing is shown
 /// and the pointer is still there (the window may have been starting).
-fn peek(shared: &SharedState, main: isize) {
+fn peek(shared: &SharedState, main: isize, device: Option<String>) {
     if !flyout::pointer_near(main) {
         return;
     }
@@ -281,6 +281,7 @@ fn peek(shared: &SharedState, main: isize) {
         }
         shared.window.mode = Mode::Flyout;
         shared.window.peek = true;
+        shared.peek_device = device;
         shared.window.shown += 1;
         shared.window.height
     };
@@ -294,6 +295,7 @@ fn open_pinned(shared: &SharedState, main: isize) {
         let was = shared.window.mode;
         shared.window.mode = Mode::Pinned;
         shared.window.peek = false;
+        shared.peek_device = None;
         shared.window.shown += 1;
         was
     };

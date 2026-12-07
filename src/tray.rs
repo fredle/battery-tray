@@ -707,16 +707,16 @@ const HOVER_DELAY_MS: u32 = 600;
 const HOVER_TIMER: usize = 0xB7;
 
 thread_local! {
-    /// Where the pointer was on the last move over an icon.
-    static HOVER_AT: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+    /// Where the pointer was on the last move over an icon, and which icon.
+    static HOVER_AT: std::cell::Cell<Option<(i32, i32, u32)>> = const { std::cell::Cell::new(None) };
 }
 
 /// The pointer moved over an icon: the countdown to the hover panel starts
 /// again, so it only opens once the pointer rests.
-fn arm_hover(window: HWND) {
+fn arm_hover(window: HWND, icon: u32) {
     let mut at = POINT::default();
     if unsafe { GetCursorPos(&mut at) }.is_ok() {
-        HOVER_AT.set(Some((at.x, at.y)));
+        HOVER_AT.set(Some((at.x, at.y, icon)));
         unsafe {
             SetTimer(Some(window), HOVER_TIMER, HOVER_DELAY_MS, None);
         }
@@ -729,10 +729,13 @@ fn hover_elapsed(window: HWND) {
     unsafe {
         let _ = KillTimer(Some(window), HOVER_TIMER);
     }
-    let Some((x, y)) = HOVER_AT.take() else { return };
+    let Some((x, y, icon)) = HOVER_AT.take() else { return };
     let mut at = POINT::default();
     if unsafe { GetCursorPos(&mut at) }.is_ok() && (at.x - x).abs() <= 2 && (at.y - y).abs() <= 2 {
-        to_window(ToWindow::Peek);
+        let device = STATE.with_borrow(|s| {
+            s.as_ref()?.icons.iter().find(|i| i.planned.id == icon).and_then(|i| i.planned.device.clone())
+        });
+        to_window(ToWindow::Peek(device));
     }
 }
 
@@ -753,7 +756,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             match lparam.0 as u32 & 0xffff {
                 WM_LBUTTONUP => to_window(ToWindow::Click),
                 WM_MOUSEMOVE => {
-                    arm_hover(window);
+                    arm_hover(window, wparam.0 as u32);
                     let Some(mut process) = STATE.with_borrow_mut(|s| s.as_mut().map(|s| std::mem::take(&mut s.window))) else { return LRESULT(0) };
                     process.prepare();
                     put_back(process);
@@ -820,9 +823,9 @@ mod tests {
 
     #[test]
     fn the_hover_panel_waits_for_a_starting_window_and_starts_none() {
-        assert_eq!(route(true, true, &ToWindow::Peek), Route::Send);
-        assert_eq!(route(true, false, &ToWindow::Peek), Route::Wait);
-        assert_eq!(route(false, false, &ToWindow::Peek), Route::Drop);
+        assert_eq!(route(true, true, &ToWindow::Peek(None)), Route::Send);
+        assert_eq!(route(true, false, &ToWindow::Peek(None)), Route::Wait);
+        assert_eq!(route(false, false, &ToWindow::Peek(None)), Route::Drop);
     }
 
     #[test]

@@ -42,6 +42,9 @@ pub struct Shared {
     pub history_rev: u64,
     /// Whether the window is hidden, a flyout or pinned (window process).
     pub window: WindowState,
+    /// The device whose tray icon opened the hover panel; cleared when the
+    /// window hides or is pinned.
+    pub peek_device: Option<String>,
 }
 
 impl Shared {
@@ -56,6 +59,7 @@ impl Shared {
             history,
             history_rev: 0,
             window: WindowState::default(),
+            peek_device: None,
         }
     }
 }
