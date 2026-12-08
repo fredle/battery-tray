@@ -486,6 +486,22 @@ impl App {
             });
     }
 
+    /// The hover panel: just the device under the pointer, and a way into
+    /// the window. Returns the height it used.
+    fn peek_panel(&mut self, ui: &mut egui::Ui, p: Palette, devices: &[Device], view: &View) -> f32 {
+        let t = self.t;
+        let Some(device) = view.peek_device.as_ref().and_then(|id| devices.iter().find(|d| &d.id == id)) else { return 0.0 };
+        ui.spacing_mut().item_spacing.y = 8.0;
+        self.device_card(ui, p, device, view);
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::right_to_left(Align::Center), |ui| {
+            let open = egui::Button::new(RichText::new(t.open_app).small().color(p.on_accent)).fill(p.accent).stroke(Stroke::NONE);
+            if ui.add(open).clicked() {
+                self.pin();
+            }
+        });
+        ui.min_rect().height()
+    }
+
     /// One line per device that is low right now and gets warnings.
     fn low_banner(&self, ui: &mut egui::Ui, p: Palette, devices: &[Device], rules: &Rules) {
         let t = self.t;
@@ -526,11 +542,11 @@ impl App {
             _ => p.accent,
         };
         let has_history = device.live_level().is_some() || device.last_level.is_some();
-        let expanded = has_history && self.expanded.contains(&device.id);
+        let expanded = has_history && !view.compact && self.expanded.contains(&device.id);
         let hovered = has_history && self.card_rects.get(&device.id).is_some_and(|r| ui.rect_contains_pointer(*r));
         let frame = egui::Frame::new()
             .fill(if hovered { p.control_hover } else { p.surface })
-            .stroke(if view.from_icon && view.peek_device.as_deref() == Some(device.id.as_str()) {
+            .stroke(if view.from_icon && !view.compact && view.peek_device.as_deref() == Some(device.id.as_str()) {
                 Stroke::new(2.0, p.accent)
             } else {
                 Stroke::new(1.0, p.border)
@@ -565,7 +581,7 @@ impl App {
             })
             .response;
         self.card_rects.insert(device.id.clone(), response.rect);
-        if has_history {
+        if has_history && !view.compact {
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 if expanded {
@@ -941,6 +957,8 @@ struct View {
     peek_device: Option<String>,
     /// The window is the hover panel or the flyout it became.
     from_icon: bool,
+    /// The hover panel itself: one device's card, nothing else.
+    compact: bool,
 }
 
 /// Widths of the per-device table's columns.
@@ -1207,7 +1225,9 @@ impl eframe::App for App {
             };
             let graphs = self.expanded.iter().map(|id| (id.clone(), shared.history.samples(id).to_vec())).collect();
             let from_icon = shared.peek_device.is_some();
-            let view = View { now, rules: shared.rules.clone(), insights, estimates, graphs, peek_device: shared.peek_device.clone(), from_icon };
+            let compact = shared.window.peek
+                && shared.peek_device.as_ref().is_some_and(|id| shared.devices.iter().any(|d| &d.id == id));
+            let view = View { now, rules: shared.rules.clone(), insights, estimates, graphs, peek_device: shared.peek_device.clone(), from_icon, compact };
             (shared.devices.clone(), shared.polled, shared.window, view)
         };
         // A device whose name needs the symbol font paired while open.
@@ -1274,6 +1294,13 @@ impl eframe::App for App {
         let bare = |top: i8, bottom: i8| {
             egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: GUTTER, right: GUTTER, top, bottom })
         };
+        let compact = view.compact && self.page == Page::Devices && self.stage.is_none();
+        let compact_height = compact.then(|| {
+            egui::CentralPanel::default().frame(bare(10, 10)).show(ui_root, |ui| self.peek_panel(ui, p, &devices, &view)).inner
+        });
+        let (header, footer, content) = if compact {
+            (0.0, 0.0, 0.0)
+        } else {
         let header = egui::Panel::top("header")
             .frame(bare(10, 6))
             .show_separator_line(false)
@@ -1301,6 +1328,8 @@ impl eframe::App for App {
                     .y
             })
             .inner;
+        (header, footer, content)
+        };
         self.unlock_window(&ctx, p);
         self.feedback.show(&ctx, &self.version, self.shots.is_some());
 
@@ -1311,8 +1340,15 @@ impl eframe::App for App {
         }
 
         // The flyout is as tall as what it shows.
-        let wanted = (header + footer + content + 8.0 + 2.0).clamp(flyout::MIN_HEIGHT, flyout::MAX_HEIGHT);
-        lock(&self.shared).window.height = wanted;
+        let wanted = match compact_height {
+            Some(card) => (card + 20.0 + 2.0).clamp(flyout::PEEK_MIN_HEIGHT, flyout::MAX_HEIGHT),
+            None => (header + footer + content + 8.0 + 2.0).clamp(flyout::MIN_HEIGHT, flyout::MAX_HEIGHT),
+        };
+        if compact {
+            lock(&self.shared).window.peek_height = wanted;
+        } else {
+            lock(&self.shared).window.height = wanted;
+        }
         let current = ctx.content_rect().height();
         if let Some(stage) = self.stage {
             self.stage_height = wanted;
