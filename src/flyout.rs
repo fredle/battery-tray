@@ -34,6 +34,10 @@ pub const PINNED_HEIGHT: f32 = 640.0;
 /// The flyout follows its content between these heights (points).
 pub const MIN_HEIGHT: f32 = 220.0;
 pub const MAX_HEIGHT: f32 = 720.0;
+/// The hover panel is a single device's card: much shorter than the flyout.
+pub const PEEK_MIN_HEIGHT: f32 = 80.0;
+/// Until the hover panel has measured its content.
+pub const DEFAULT_PEEK_HEIGHT: f32 = 130.0;
 /// Until the content has been measured.
 pub const DEFAULT_HEIGHT: f32 = 460.0;
 /// Gap between the flyout and the edges of the work area, in points, as
@@ -63,6 +67,8 @@ pub struct WindowState {
     /// the pointer leaves. A click on the icon or the panel makes it a
     /// flyout.
     pub peek: bool,
+    /// The height the hover panel's content wants, in points.
+    pub peek_height: f32,
 }
 
 impl Default for WindowState {
@@ -73,6 +79,7 @@ impl Default for WindowState {
             blurred_at: None,
             height: DEFAULT_HEIGHT,
             peek: false,
+            peek_height: DEFAULT_PEEK_HEIGHT,
         }
     }
 }
@@ -254,7 +261,7 @@ pub fn show_flyout(window: isize, height: f32) {
 pub fn show_peek(window: isize, height: f32) {
     let window = hwnd(window);
     let (work, dpi, edge) = taskbar_monitor();
-    let size = (px(WIDTH, dpi), px(height.clamp(MIN_HEIGHT, MAX_HEIGHT), dpi));
+    let size = (px(WIDTH, dpi), px(height.clamp(PEEK_MIN_HEIGHT, MAX_HEIGHT), dpi));
     place(window, flyout_rect(work, edge, size, px(MARGIN, dpi)), true);
     unsafe {
         let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
@@ -289,7 +296,7 @@ pub fn pointer_near(window: isize) -> bool {
 pub fn resize_flyout(window: isize, height: f32) {
     let window = hwnd(window);
     let (work, dpi, edge) = taskbar_monitor();
-    let size = (px(WIDTH, dpi), px(height.clamp(MIN_HEIGHT, MAX_HEIGHT), dpi));
+    let size = (px(WIDTH, dpi), px(height.clamp(PEEK_MIN_HEIGHT, MAX_HEIGHT), dpi));
     let rect = flyout_rect(work, edge, size, px(MARGIN, dpi));
     let mut now = RECT::default();
     unsafe {

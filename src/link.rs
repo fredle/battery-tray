@@ -275,6 +275,12 @@ fn peek(shared: &SharedState, main: isize, device: Option<String>) {
     }
     let height = {
         let mut shared = lock(shared);
+        // Already showing: the pointer moved to another icon, so the panel
+        // follows it.
+        if shared.window.mode == Mode::Flyout && shared.window.peek {
+            shared.peek_device = device;
+            return;
+        }
         let recently_closed = shared.window.blurred_at.is_some_and(|at| at.elapsed().as_millis() < 500);
         if shared.window.mode != Mode::Hidden || recently_closed {
             return;
@@ -283,7 +289,7 @@ fn peek(shared: &SharedState, main: isize, device: Option<String>) {
         shared.window.peek = true;
         shared.peek_device = device;
         shared.window.shown += 1;
-        shared.window.height
+        shared.window.peek_height
     };
     flyout::show_peek(main, height);
 }

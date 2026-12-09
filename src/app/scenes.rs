@@ -231,5 +231,6 @@ pub fn set_up(app: &mut App, scene: usize, ctx: &egui::Context) {
     shared.rules = rules;
     shared.polled = true;
     shared.peek_device = (scene == 11).then(|| MOUSE.to_owned());
+    shared.window.peek = scene == 11;
     shared.window.mode = if app.shot_flyout || app.stage.is_some() { Mode::Flyout } else { Mode::Pinned };
 }
