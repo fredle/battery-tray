@@ -22,6 +22,18 @@ pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
+/// Small text, for quiet lines such as the Store prompt.
+pub fn small() -> FontId {
+    FontId::new(12.5, FontFamily::Proportional)
+}
+
+/// A text link in a given font, in the hyperlink colour.
+pub fn link(ui: &mut egui::Ui, text: &str, font: FontId) -> egui::Response {
+    let text = egui::RichText::new(text).font(font).color(ui.visuals().hyperlink_color);
+    ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 #[derive(Clone, Copy)]
 pub struct Palette {
     /// Window background.

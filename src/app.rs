@@ -34,6 +34,8 @@ mod scenes;
 mod taskbar;
 
 const APP_NAME: &str = "Battery Tray";
+/// The app's Microsoft Store ID, for the "Rate it on the Store" line (src/rate.rs).
+const STORE_ID: &str = "XPFM8FP1XGZG7G";
 /// Space between the window edge and its contents.
 const GUTTER: i8 = 12;
 /// Where a flyout is drawn the first time, to learn its height.
@@ -124,6 +126,8 @@ pub struct App {
     version: String,
     /// "What would make this better?" (src/feedback.rs).
     feedback: crate::feedback::Feedback,
+    /// The "Rate it on the Store" line (src/rate.rs).
+    rate: crate::rate::RatePrompt,
     shared: SharedState,
     /// Polling in this process: only for a window without a tray process.
     monitor: Option<Monitor>,
@@ -254,6 +258,7 @@ impl App {
             settings,
             version: crate::update::current_version(),
             feedback,
+            rate: Default::default(),
             shared,
             monitor,
             link,
@@ -925,6 +930,10 @@ impl App {
             });
         });
         self.feedback.link(ui);
+        let busy = self.unlock_open || self.feedback.is_open();
+        if self.rate.show(ui, &mut self.settings.rate, STORE_ID, Some(self.lang.code()), busy) {
+            self.save();
+        }
     }
 }
 
@@ -1214,6 +1223,15 @@ impl eframe::App for App {
         if !self.symbols && theme::needs_symbols(devices.iter().map(|d| d.name.as_str())) {
             self.symbols = true;
             theme::install_fonts(&ctx, &[self.lang, Lang::system()], true);
+        }
+        // Real battery levels on show to the user are a good moment; a
+        // device that cannot be read hides the Store line.
+        if window.mode != Mode::Hidden && self.shots.is_none() {
+            if devices.iter().any(|d| d.connected && matches!(d.state(), State::Unreadable)) {
+                self.rate.bad_moment();
+            } else if devices.iter().any(|d| d.live_level().is_some()) && self.rate.good_moment(&mut self.settings.rate, &self.version, STORE_ID) {
+                App::save(self);
+            }
         }
         // Keeps "5 min ago" moving while the window is open; a hidden one
         // is not woken for it.

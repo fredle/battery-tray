@@ -48,6 +48,9 @@ pub struct Settings {
     /// Display language; `None` follows Windows.
     #[serde(default)]
     pub language: Option<crate::i18n::Lang>,
+    /// The quiet "Rate it on the Store" line (src/rate.rs).
+    #[serde(default)]
+    pub rate: crate::rate::RateState,
 }
 
 fn default_threshold() -> u8 {
@@ -73,6 +76,7 @@ impl Default for Settings {
             autostart_offered: false,
             license_key: String::new(),
             language: None,
+            rate: Default::default(),
         }
     }
 }

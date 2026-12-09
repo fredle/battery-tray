@@ -23,6 +23,7 @@ mod license;
 mod link;
 mod monitor;
 mod power;
+mod rate;
 mod settings;
 mod shots;
 mod signals;
