@@ -5,9 +5,10 @@
 //! - only when the app has a valid Store id (`STORE_ID` in `app.rs`);
 //! - only after a genuinely good moment (`good_moment`), and never right
 //!   after an error (`bad_moment` hides it);
-//! - never in the first sessions: the line needs `MIN_GOOD_SESSIONS` sessions
-//!   that each had a good moment;
-//! - once per version at most, and never again after a click or a dismiss;
+//! - only after the first low-battery warning has been shown to the user
+//!   (the tray process leaves a marker file, `note_low_warning`);
+//! - once only, ever: the first time it is shown marks it as shown, and a
+//!   click or a dismiss closes it for good;
 //! - state is kept in `settings.json` only. Nothing is sent anywhere.
 //!
 //! Wiring: add `pub rate: crate::rate::RateState` (with `#[serde(default)]`)
@@ -24,8 +25,22 @@ use crate::theme;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
-/// Sessions with a good moment needed before the line first appears.
-pub const MIN_GOOD_SESSIONS: u32 = 3;
+const MARKER: &str = "low-warned";
+
+/// The tray process calls this when a low-battery warning fires: the user
+/// has just had value from the app, so the line may be offered later.
+pub fn note_low_warning() {
+    let path = crate::settings::data_dir().join(MARKER);
+    if !path.exists() {
+        let _ = std::fs::create_dir_all(crate::settings::data_dir());
+        let _ = std::fs::write(path, "1");
+    }
+}
+
+/// Whether a low-battery warning has ever fired.
+pub fn low_warned() -> bool {
+    crate::settings::data_dir().join(MARKER).exists()
+}
 
 /// What is remembered between runs.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -49,11 +64,8 @@ pub fn review_url(store_id: &str) -> Option<String> {
 }
 
 /// Whether the line may be offered now, ignoring this session's events.
-fn eligible(state: &RateState, version: &str, store_id: &str) -> bool {
-    review_url(store_id).is_some()
-        && !state.closed
-        && state.good_sessions >= MIN_GOOD_SESSIONS
-        && state.shown_version != version
+fn eligible(state: &RateState, warned: bool, store_id: &str) -> bool {
+    review_url(store_id).is_some() && warned && !state.closed && state.shown_version.is_empty()
 }
 
 /// This session's side of the prompt.
@@ -66,7 +78,7 @@ pub struct RatePrompt {
 impl RatePrompt {
     /// A task just succeeded with nothing wrong. Returns true when `state`
     /// changed and the settings should be saved.
-    pub fn good_moment(&mut self, state: &mut RateState, version: &str, store_id: &str) -> bool {
+    pub fn good_moment(&mut self, state: &mut RateState, version: &str, store_id: &str, warned: bool) -> bool {
         if review_url(store_id).is_none() {
             return false;
         }
@@ -76,7 +88,7 @@ impl RatePrompt {
             state.good_sessions = state.good_sessions.saturating_add(1);
             changed = true;
         }
-        if !self.visible && eligible(state, version, store_id) {
+        if !self.visible && eligible(state, warned, store_id) {
             self.visible = true;
             state.shown_version = version.to_owned();
             changed = true;
@@ -223,7 +235,7 @@ mod tests {
     const ID: &str = "9NBLGGH4NNS1";
 
     fn ready() -> RateState {
-        RateState { good_sessions: MIN_GOOD_SESSIONS - 1, ..Default::default() }
+        RateState::default()
     }
 
     #[test]
@@ -238,23 +250,19 @@ mod tests {
         );
         let mut state = ready();
         let mut prompt = RatePrompt::default();
-        assert!(!prompt.good_moment(&mut state, "1.0.0", ""));
+        assert!(!prompt.good_moment(&mut state, "1.0.0", "", true));
         assert!(!prompt.visible());
-        assert_eq!(state.good_sessions, MIN_GOOD_SESSIONS - 1);
+        assert_eq!(state.good_sessions, 0);
     }
 
     #[test]
-    fn not_in_the_first_sessions() {
-        let mut state = RateState::default();
-        for session in 1..MIN_GOOD_SESSIONS {
-            let mut prompt = RatePrompt::default();
-            prompt.good_moment(&mut state, "1.0.0", ID);
-            assert!(!prompt.visible(), "session {session} must stay quiet");
-        }
+    fn needs_a_low_battery_warning_first() {
+        let mut state = ready();
         let mut prompt = RatePrompt::default();
-        prompt.good_moment(&mut state, "1.0.0", ID);
+        prompt.good_moment(&mut state, "1.0.0", ID, false);
+        assert!(!prompt.visible());
+        prompt.good_moment(&mut state, "1.0.0", ID, true);
         assert!(prompt.visible());
-        assert_eq!(state.good_sessions, MIN_GOOD_SESSIONS);
         assert_eq!(state.shown_version, "1.0.0");
     }
 
@@ -263,26 +271,22 @@ mod tests {
         let mut state = RateState::default();
         let mut prompt = RatePrompt::default();
         for _ in 0..10 {
-            prompt.good_moment(&mut state, "1.0.0", ID);
+            prompt.good_moment(&mut state, "1.0.0", ID, true);
         }
         assert_eq!(state.good_sessions, 1);
-        assert!(!prompt.visible());
     }
 
     #[test]
-    fn once_per_version() {
+    fn once_only_even_across_versions() {
         let mut state = ready();
         let mut prompt = RatePrompt::default();
-        prompt.good_moment(&mut state, "1.0.0", ID);
+        prompt.good_moment(&mut state, "1.0.0", ID, true);
         assert!(prompt.visible());
-        // Next run, same version, not answered: stays quiet.
         let mut prompt = RatePrompt::default();
-        prompt.good_moment(&mut state, "1.0.0", ID);
+        prompt.good_moment(&mut state, "1.0.0", ID, true);
         assert!(!prompt.visible());
-        // A new version may ask once more.
-        let mut prompt = RatePrompt::default();
-        prompt.good_moment(&mut state, "1.1.0", ID);
-        assert!(prompt.visible());
+        prompt.good_moment(&mut state, "1.1.0", ID, true);
+        assert!(!prompt.visible());
     }
 
     #[test]
@@ -290,7 +294,7 @@ mod tests {
         let mut state = ready();
         state.closed = true;
         let mut prompt = RatePrompt::default();
-        prompt.good_moment(&mut state, "9.9.9", ID);
+        prompt.good_moment(&mut state, "9.9.9", ID, true);
         assert!(!prompt.visible());
     }
 
@@ -298,13 +302,13 @@ mod tests {
     fn an_error_takes_it_away() {
         let mut state = ready();
         let mut prompt = RatePrompt::default();
-        prompt.good_moment(&mut state, "1.0.0", ID);
+        prompt.good_moment(&mut state, "1.0.0", ID, true);
         assert!(prompt.visible());
         prompt.bad_moment();
         assert!(!prompt.visible());
         // The same session's next good moment does not bring it back: the
         // version is already marked as shown.
-        prompt.good_moment(&mut state, "1.0.0", ID);
+        prompt.good_moment(&mut state, "1.0.0", ID, true);
         assert!(!prompt.visible());
     }
 

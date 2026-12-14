@@ -1249,7 +1249,11 @@ impl eframe::App for App {
         if window.mode != Mode::Hidden && self.shots.is_none() {
             if devices.iter().any(|d| d.connected && matches!(d.state(), State::Unreadable)) {
                 self.rate.bad_moment();
-            } else if devices.iter().any(|d| d.live_level().is_some()) && self.rate.good_moment(&mut self.settings.rate, &self.version, STORE_ID) {
+            } else if devices.iter().any(|d| d.live_level().is_some()) && {
+                let open = !self.settings.rate.closed && self.settings.rate.shown_version.is_empty();
+                let warned = open && crate::rate::low_warned();
+                self.rate.good_moment(&mut self.settings.rate, &self.version, STORE_ID, warned)
+            } {
                 App::save(self);
             }
         }

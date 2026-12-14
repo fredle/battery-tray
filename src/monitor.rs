@@ -98,6 +98,9 @@ pub fn poll(source: &mut dyn Source, shared: &SharedState) {
         let now = now();
         let notices = devices::apply(&mut state.devices, readings, now, &state.rules, !state.applied);
         state.applied = true;
+        if notices.iter().any(|n| n.kind == devices::NoticeKind::Low) {
+            crate::rate::note_low_warning();
+        }
         state.pending.extend(notices);
         if devices::needs_saving(&before, &state.devices) {
             devices::save(&state.devices);
