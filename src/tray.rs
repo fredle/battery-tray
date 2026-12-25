@@ -435,7 +435,7 @@ pub(crate) fn look(device: &Device, rules: &Rules, light_taskbar: bool) -> Spec 
         }
     };
     let (look, tone) = match device.state() {
-        DeviceState::Live(level) => (Look::Level(level, device.precision), tone(level)),
+        DeviceState::Live(level) | DeviceState::Charging(Some(level)) => (Look::Level(level, device.precision), tone(level)),
         // Picked automatically and never had a level: nothing to say yet.
         _ if !rules.tray.contains(&device.id) && device.last_level.is_none() => (Look::Empty, Tone::Normal),
         _ => (Look::NoLevel, Tone::Normal),

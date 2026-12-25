@@ -49,9 +49,13 @@ paste it into **Unlock** and it is checked offline. If `BUY_URL` in
 Only connected devices are asked, so the app never makes a device connect.
 The LE read falls back to the Windows property when a device refuses it.
 
-What it cannot read: separate levels for each earbud and the case (those need
-each maker's own protocol), wired devices, devices on a 2.4 GHz USB receiver,
-and the laptop's own battery. It does not pair, connect or switch audio.
+Logitech mice and keyboards on a Unifying, Bolt or Lightspeed USB receiver,
+and Logitech devices on Bluetooth or a cable, are read over HID++
+(`src/hidpp.rs`).
+
+What it cannot read: Logitech headsets, the 2.4 GHz USB receivers of other
+brands (Razer, SteelSeries and similar), and wired devices that have no
+battery. It does not pair, connect or switch audio.
 
 ## Languages
 

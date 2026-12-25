@@ -303,6 +303,9 @@ pub enum State {
     Live(u8),
     NotReported,
     Unreadable,
+    /// On the charger and giving no level just now, with the last level
+    /// read, if any.
+    Charging(Option<u8>),
     /// Off or out of range, with the last level read and when, if any.
     Off(Option<(u8, u64)>),
 }
@@ -315,6 +318,7 @@ impl Device {
         match self.battery {
             Battery::Level(level) => State::Live(level),
             Battery::NotReported => State::NotReported,
+            Battery::Unreadable if self.charging == Some(true) => State::Charging(self.last_level),
             Battery::Unreadable => State::Unreadable,
         }
     }
@@ -714,9 +718,9 @@ pub fn low_now<'a>(devices: &'a [Device], rules: &Rules) -> Vec<(&'a Device, u8)
 pub fn summary_line(device: &Device, t: &Strings) -> String {
     let mut value = match device.state() {
         State::Live(_) if !device.parts.is_empty() => parts_text(&device.parts, device.precision, t),
-        State::Live(level) => level_text(level, device.precision, t),
+        State::Live(level) | State::Charging(Some(level)) => level_text(level, device.precision, t),
         State::Off(_) => t.off_short.to_owned(),
-        State::NotReported | State::Unreadable => "–".to_owned(),
+        State::NotReported | State::Unreadable | State::Charging(None) => "–".to_owned(),
     };
     if device.is_charging() {
         value = format!("{value} ({})", t.charging);
@@ -918,6 +922,23 @@ mod tests {
         parts[0].charging = true;
         assert_eq!(headline_charging(&parts), Some(false));
         assert_eq!(headline_charging(&[]), None);
+    }
+
+    #[test]
+    fn charging_with_no_level_keeps_the_last_one() {
+        let t = crate::i18n::Lang::En.strings();
+        let mut devices = Vec::new();
+        let r = rules(20, None, false);
+        let charging = |id: &str| Reading { charging: Some(true), ..reading(id, "MX Keys", true, Battery::Unreadable) };
+        apply(&mut devices, vec![charging("a")], 1, &r, true);
+        assert_eq!(devices[0].state(), State::Charging(None));
+        assert_eq!(summary_line(&devices[0], t), "MX Keys: – (charging)");
+        apply(&mut devices, vec![reading("a", "MX Keys", true, Battery::Level(60))], 2, &r, false);
+        apply(&mut devices, vec![charging("a")], 3, &r, false);
+        assert_eq!(devices[0].state(), State::Charging(Some(60)));
+        assert_eq!(summary_line(&devices[0], t), "MX Keys: 60% (charging)");
+        // A kept level is not a fresh reading.
+        assert_eq!((devices[0].live_level(), devices[0].last_seen), (None, 2));
     }
 
     #[test]

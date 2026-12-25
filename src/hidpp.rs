@@ -29,6 +29,11 @@
 //! its band (critical, low, good, full) as a coarse level; Battery Status'
 //! percentage; Battery Voltage only as a band, from the voltage curve
 //! Solaar uses, because a percentage from a voltage would be a guess.
+//!
+//! A device with a battery feature sometimes answers with no level (an MX
+//! Keys on the charger says 0%). That is "no level this time", never "does
+//! not report its battery level": only a device with none of the three
+//! features is that.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -147,11 +152,27 @@ pub struct Level {
     pub charging: bool,
 }
 
+fn unified_charging(status: u8) -> bool {
+    matches!(status, 1 | 2)
+}
+
+/// Battery Status: 1 recharging, 2 almost full, 4 slow recharge; 3 full; 5+
+/// errors.
+fn status_charging(status: u8) -> bool {
+    matches!(status, 1 | 2 | 4)
+}
+
+/// Battery Voltage flags: bit 7 is external power; then bits 0-1: 0
+/// charging, 1 full, 2 not charging.
+fn voltage_charging(flags: u8) -> bool {
+    flags & 0x80 != 0 && flags & 0x03 == 0
+}
+
 /// Unified Battery (0x1004) get status: state of charge, level bits,
 /// charging status, external power.
 pub fn parse_unified(params: &[u8]) -> Option<Level> {
     let (soc, bits, status) = (*params.first()?, *params.get(1)?, *params.get(2)?);
-    let charging = matches!(status, 1 | 2);
+    let charging = unified_charging(status);
     if (1..=100).contains(&soc) {
         return Some(Level { level: soc, precision: Precision::Percent, charging });
     }
@@ -175,8 +196,7 @@ pub fn parse_unified(params: &[u8]) -> Option<Level> {
 /// Battery Status (0x1000) function 0: discharge level, next level, status.
 pub fn parse_status(params: &[u8]) -> Option<Level> {
     let (level, status) = (*params.first()?, *params.get(2)?);
-    // 1 recharging, 2 almost full, 4 slow recharge; 3 full; 5+ errors.
-    let charging = matches!(status, 1 | 2 | 4);
+    let charging = status_charging(status);
     match (level, status) {
         (1..=100, 0..=4) => Some(Level { level, precision: Precision::Percent, charging }),
         (0, 3) => Some(Level { level: 100, precision: Precision::Percent, charging: false }),
@@ -198,11 +218,8 @@ pub fn parse_voltage(params: &[u8]) -> Option<Level> {
     if millivolts == 0 {
         return None;
     }
-    // Bit 7: on external power; then bits 0-1: 0 charging, 1 full, 2 not
-    // charging.
-    let powered = flags & 0x80 != 0;
-    let full = powered && flags & 0x01 != 0;
-    let charging = powered && flags & 0x03 == 0;
+    let full = flags & 0x80 != 0 && flags & 0x01 != 0;
+    let charging = voltage_charging(flags);
     let estimate = CURVE.iter().find(|(mv, _)| millivolts >= *mv).map_or(0, |(_, p)| *p);
     let band = if full {
         Coarse::Full
@@ -284,18 +301,47 @@ enum BatteryFeature {
     None,
 }
 
-/// What a device said: `None` if it did not answer.
-fn battery(channel: &mut Channel, index: u8, feature: BatteryFeature) -> Option<Option<Level>> {
-    let (feature_index, function, parse): (u8, u8, fn(&[u8]) -> Option<Level>) = match feature {
-        BatteryFeature::Unified(i) => (i, 1, parse_unified),
-        BatteryFeature::Status(i) => (i, 0, parse_status),
-        BatteryFeature::Voltage(i) => (i, 0, parse_voltage),
+/// What a device said: `None` if it did not answer, `Some(None)` if it has
+/// no battery feature to ask.
+fn battery(channel: &mut Channel, index: u8, feature: BatteryFeature) -> Option<Option<Vec<u8>>> {
+    let (feature_index, function) = match feature {
+        BatteryFeature::Unified(i) => (i, 1),
+        BatteryFeature::Status(i) | BatteryFeature::Voltage(i) => (i, 0),
         BatteryFeature::None => return Some(None),
     };
     match channel.feature(index, feature_index, function, &[])? {
-        Reply::Ok(params) => Some(parse(&params)),
+        Reply::Ok(params) => Some(Some(params)),
         _ => None,
     }
+}
+
+/// Puts a device's answer into its reading. `params` is `None` when the
+/// device has no battery feature.
+fn fill(reading: &mut Reading, feature: BatteryFeature, params: Option<&[u8]>) {
+    let Some(params) = params else {
+        reading.battery = Battery::NotReported;
+        return;
+    };
+    let level = match feature {
+        BatteryFeature::Unified(_) => parse_unified(params),
+        BatteryFeature::Status(_) => parse_status(params),
+        BatteryFeature::Voltage(_) => parse_voltage(params),
+        BatteryFeature::None => None,
+    };
+    if let Some(level) = level {
+        reading.battery = Battery::Level(level.level);
+        reading.precision = level.precision;
+        reading.charging = Some(level.charging);
+        return;
+    }
+    // It has a battery but gave no level this time: still say if it charges.
+    reading.battery = Battery::Unreadable;
+    reading.charging = match feature {
+        BatteryFeature::Unified(_) => params.get(2).map(|s| unified_charging(*s)),
+        BatteryFeature::Status(_) => params.get(2).map(|s| status_charging(*s)),
+        BatteryFeature::Voltage(_) => params.get(2).map(|f| voltage_charging(*f)),
+        BatteryFeature::None => None,
+    };
 }
 
 fn discover(channel: &mut Channel, index: u8) -> Option<BatteryFeature> {
@@ -404,7 +450,7 @@ impl Logitech {
         if !any && !bolt {
             let reading = Reading::new(format!("logi-{:04x}-1", info.product), "", Kind::Other, Transport::Receiver);
             let reading = self.ask(channel, 1, reading);
-            if matches!(reading.battery, Battery::Level(_)) {
+            if matches!(reading.battery, Battery::Level(_)) || reading.charging == Some(true) {
                 readings.push(reading);
             }
         }
@@ -424,7 +470,10 @@ impl Logitech {
         let reading = self.ask(channel, RECEIVER, reading);
         // A wired device without a battery is not worth a card; over
         // Bluetooth the Bluetooth list shows it anyway.
-        if matches!(reading.battery, Battery::Level(_)) || (transport == Transport::Le && reading.battery == Battery::Unreadable) {
+        if matches!(reading.battery, Battery::Level(_))
+            || reading.charging == Some(true)
+            || (transport == Transport::Le && reading.battery == Battery::Unreadable)
+        {
             readings.push(reading);
         }
     }
@@ -443,12 +492,7 @@ impl Logitech {
         };
         self.features.insert(reading.id.clone(), feature);
         match battery(channel, index, feature) {
-            Some(Some(level)) => {
-                reading.battery = Battery::Level(level.level);
-                reading.precision = level.precision;
-                reading.charging = Some(level.charging);
-            }
-            Some(None) => reading.battery = Battery::NotReported,
+            Some(params) => fill(&mut reading, feature, params.as_deref()),
             None => {
                 reading.connected = false;
                 reading.battery = Battery::Unreadable;
@@ -549,6 +593,27 @@ mod tests {
         // Invalid battery, thermal error.
         assert_eq!(parse_status(&[50, 20, 0x05]), None);
         assert_eq!(parse_status(&[0, 0, 0x00]), None);
+    }
+
+    #[test]
+    fn no_level_from_a_battery_feature_is_never_does_not_report() {
+        let answer = |feature, params: Option<&[u8]>| {
+            let mut reading = Reading::new("logi-408a", "MX Keys", Kind::Keyboard, Transport::Receiver);
+            fill(&mut reading, feature, params);
+            (reading.battery, reading.charging)
+        };
+        // Level 0 while charging, each way of saying so.
+        for status in [1, 2, 4] {
+            assert_eq!(answer(BatteryFeature::Status(8), Some(&[0, 0, status])), (Battery::Unreadable, Some(true)));
+        }
+        assert_eq!(answer(BatteryFeature::Unified(8), Some(&[0, 0, 1, 1])), (Battery::Unreadable, Some(true)));
+        assert_eq!(answer(BatteryFeature::Voltage(8), Some(&[0, 0, 0x80])), (Battery::Unreadable, Some(true)));
+        // No level and not charging, or an error status: unreadable.
+        assert_eq!(answer(BatteryFeature::Status(8), Some(&[0, 0, 0])), (Battery::Unreadable, Some(false)));
+        assert_eq!(answer(BatteryFeature::Status(8), Some(&[50, 20, 5])), (Battery::Unreadable, Some(false)));
+        assert_eq!(answer(BatteryFeature::Status(8), Some(&[])), (Battery::Unreadable, None));
+        // Only a device without a battery feature does not report one.
+        assert_eq!(answer(BatteryFeature::None, None), (Battery::NotReported, None));
     }
 
     #[test]

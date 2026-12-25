@@ -544,6 +544,7 @@ impl App {
         let tone = match state {
             State::Live(level) => theme::level_colour(p, level, low(level), charging),
             State::Off(_) => p.muted,
+            State::Charging(_) => p.success,
             _ => p.accent,
         };
         let has_history = device.live_level().is_some() || device.last_level.is_some();
@@ -570,7 +571,9 @@ impl App {
                         State::Live(level) if device.parts.is_empty() => {
                             level_bar(ui, p, level, tone, 8.0)
                         }
-                        State::Off(Some((level, _))) if device.parts.is_empty() => level_bar(ui, p, level, p.muted, 8.0),
+                        State::Off(Some((level, _))) | State::Charging(Some(level)) if device.parts.is_empty() => {
+                            level_bar(ui, p, level, p.muted, 8.0)
+                        }
                         _ => {}
                     }
                     if !device.parts.is_empty() && matches!(state, State::Live(_) | State::Off(_)) {
@@ -609,7 +612,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let shown = match device.state() {
                     State::Live(level) => Some(level),
-                    State::Off(Some((level, _))) => Some(level),
+                    State::Off(Some((level, _))) | State::Charging(Some(level)) => Some(level),
                     _ => None,
                 };
                 if let Some(level) = shown {
@@ -1073,6 +1076,8 @@ fn status_text(device: &Device, now: u64, estimate: Option<u64>, t: &Strings) ->
         }
         State::NotReported => format!("{transport} · {}", t.no_report),
         State::Unreadable => t.unreadable.to_owned(),
+        State::Charging(_) if device.transport == Transport::Internal => capitalise(t.charging),
+        State::Charging(_) => format!("{} · {transport}", capitalise(t.charging)),
         State::Off(Some((level, seen))) => {
             let when = ago_text(devices::ago(now, seen), t);
             // `off_last` says "{level}%": a coarse level is a word instead.
@@ -1463,6 +1468,9 @@ mod tests {
             status(device(reading(Transport::Bluetooth, false, Battery::Unreadable), None), 0),
             "Off or out of range · no battery level seen yet"
         );
+        // Charging with no level given: never "doesn't report".
+        let flat = Reading { charging: Some(true), ..reading(Transport::Receiver, true, Battery::Unreadable) };
+        assert_eq!(status(device(flat, None), 0), "Charging · USB receiver");
         // With an estimate.
         let live = device(reading(Transport::Le, true, Battery::Level(80)), None);
         assert_eq!(status_text(&live, 0, Some(5 * 86_400), t), "Bluetooth LE · About 5 days left");
