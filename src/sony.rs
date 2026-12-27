@@ -17,9 +17,10 @@
 //! without the battery) and only switch to the full reports when a program
 //! asks for the calibration feature report (Steam, DS4Windows and Linux's
 //! driver all do). Without that there is no level to show, and people asked
-//! for one, so a controller found in basic mode is asked once (and again at
-//! most every five minutes if that fails). It stays in full mode until it
-//! disconnects; Windows still gets the same input from it.
+//! for one, so a controller found in basic mode is asked (and, if the
+//! request fails, again after half a minute). It stays in full mode until it
+//! disconnects; Windows still gets the same input from it. Basic reports
+//! sent before the switch are still queued afterwards and are skipped.
 //!
 //! Collections are opened read-only; the feature-report read is the only
 //! request made, and nothing is ever written.
@@ -110,30 +111,41 @@ const WAIT: Duration = Duration::from_millis(150);
 const CALIBRATION_REPORT: u8 = 0x05;
 const CALIBRATION_LEN: usize = 41;
 
-/// A controller is asked to switch at most this often, so one that refuses
-/// is not poked on every poll.
-const SWITCH_RETRY: Duration = Duration::from_secs(300);
+/// How long to wait for the first full report after the switch.
+const SWITCH_WAIT: Duration = Duration::from_millis(400);
 
-fn may_switch(address: &str) -> bool {
-    static LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let map = last.get_or_insert_with(HashMap::new);
-    let now = Instant::now();
-    match map.get(address) {
-        Some(at) if now.duration_since(*at) < SWITCH_RETRY => false,
-        _ => {
-            map.insert(address.to_string(), now);
-            true
-        }
+/// After a refused request the controller is left alone this long, so one
+/// that keeps refusing is not poked on every poll. A request that worked
+/// holds nothing back: a controller back in basic mode has reconnected.
+const SWITCH_RETRY: Duration = Duration::from_secs(30);
+
+/// When each controller last refused to switch, by address.
+type Refusals = HashMap<String, Instant>;
+
+/// An open controller, as far as reading its battery goes.
+trait Pad {
+    /// The next input report, or `None` by `until`.
+    fn report(&mut self, until: Instant) -> Option<Vec<u8>>;
+    /// Asks for the full reports; false if the request failed.
+    fn switch(&mut self) -> bool;
+}
+
+impl Pad for Device {
+    fn report(&mut self, until: Instant) -> Option<Vec<u8>> {
+        self.read(until)
+    }
+
+    fn switch(&mut self) -> bool {
+        self.get_feature(CALIBRATION_REPORT, CALIBRATION_LEN).is_some()
     }
 }
 
 /// The first report a controller sends that this module knows.
-fn first_report(device: &mut Device, model: Model, bluetooth: bool, dongle: bool, deadline: Instant) -> Option<Report> {
+fn first_report(pad: &mut impl Pad, model: Model, bluetooth: bool, dongle: bool, deadline: Instant) -> Option<Report> {
     let until = (Instant::now() + WAIT).min(deadline);
     // A few reports in, in case the first is not the kind we know.
     for _ in 0..4 {
-        let report = device.read(until)?;
+        let report = pad.report(until)?;
         if let Some(parsed) = parse(model, bluetooth, dongle, &report) {
             return Some(parsed);
         }
@@ -141,7 +153,49 @@ fn first_report(device: &mut Device, model: Model, bluetooth: bool, dongle: bool
     None
 }
 
+/// The first full report after a switch. Windows queues input reports, so
+/// basic ones from before it come first and are skipped, however many.
+fn full_report(pad: &mut impl Pad, model: Model, deadline: Instant) -> Option<Report> {
+    let until = (Instant::now() + SWITCH_WAIT).min(deadline);
+    loop {
+        let report = pad.report(until)?;
+        match parse(model, true, false, &report) {
+            Some(Report::Basic) | None if Instant::now() < until => {}
+            Some(Report::Basic) | None => return None,
+            full => return full,
+        }
+    }
+}
+
+/// What the controller at `address` (Bluetooth only) says, switching it to
+/// full reports first if need be. `Basic` or `None` mean no level this time.
+fn level(
+    pad: &mut impl Pad,
+    model: Model,
+    address: Option<&str>,
+    dongle: bool,
+    deadline: Instant,
+    refused: &mut Refusals,
+) -> Option<Report> {
+    let result = first_report(pad, model, address.is_some(), dongle, deadline);
+    let Some(address) = address else {
+        return result;
+    };
+    if result != Some(Report::Basic) || refused.get(address).is_some_and(|at| at.elapsed() < SWITCH_RETRY) {
+        return result;
+    }
+    if !pad.switch() {
+        refused.insert(address.to_string(), Instant::now());
+        return result;
+    }
+    refused.remove(address);
+    full_report(pad, model, deadline)
+}
+
 pub fn read(infos: &[Info], deadline: Instant) -> Vec<Reading> {
+    static REFUSED: Mutex<Option<Refusals>> = Mutex::new(None);
+    let mut refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    let refused = refused.get_or_insert_with(Refusals::new);
     let mut readings: Vec<Reading> = Vec::new();
     for info in infos {
         if info.vendor != VENDOR || info.usage_page != 0x01 || info.usage != 0x05 {
@@ -155,15 +209,7 @@ pub fn read(infos: &[Info], deadline: Instant) -> Vec<Reading> {
         if Instant::now() < deadline
             && let Some(mut device) = Device::open(info, false)
         {
-            result = first_report(&mut device, model, bluetooth, dongle, deadline);
-            if result == Some(Report::Basic)
-                && let Some(address) = &info.address
-                && may_switch(address)
-                && device.get_feature(CALIBRATION_REPORT, CALIBRATION_LEN).is_some()
-            {
-                // Now in full mode: read again for the level.
-                result = first_report(&mut device, model, bluetooth, dongle, deadline).or(result);
-            }
+            result = level(&mut device, model, info.address.as_deref(), dongle, deadline, refused);
         }
         if result == Some(Report::NoController) {
             continue;
@@ -188,7 +234,6 @@ pub fn read(infos: &[Info], deadline: Instant) -> Vec<Reading> {
                 reading.precision = Precision::Tens;
                 reading.charging = Some(charging);
             }
-            Some(Report::Basic) => reading.battery = Battery::NotReported,
             _ => reading.battery = Battery::Unreadable,
         }
         readings.push(reading);
@@ -238,6 +283,71 @@ mod tests {
         lost[31] = 0x04;
         assert_eq!(parse(Model::DualShock4, false, true, &lost), Some(Report::NoController));
         assert_eq!(parse(Model::DualShock4, false, false, &lost), Some(Report::Level(50, false)));
+    }
+
+    /// Plays back input reports; the first `before` of them arrive before
+    /// any switch request.
+    struct Fake {
+        reports: std::collections::VecDeque<Vec<u8>>,
+        switch_works: bool,
+        switches: u32,
+    }
+
+    impl Fake {
+        fn new(basic: usize, switch_works: bool) -> Fake {
+            let mut reports: std::collections::VecDeque<_> = (0..basic).map(|_| report(0x01, 10, 9, 0)).collect();
+            reports.push_back(report(0x31, 78, 54, 0x07));
+            Fake { reports, switch_works, switches: 0 }
+        }
+    }
+
+    impl Pad for Fake {
+        fn report(&mut self, _until: Instant) -> Option<Vec<u8>> {
+            self.reports.pop_front()
+        }
+
+        fn switch(&mut self) -> bool {
+            self.switches += 1;
+            self.switch_works
+        }
+    }
+
+    fn level_of(pad: &mut Fake, refused: &mut Refusals) -> Option<Report> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        level(pad, Model::DualSense, Some("aabbccddeeff"), false, deadline, refused)
+    }
+
+    #[test]
+    fn queued_basic_reports_are_skipped_after_the_switch() {
+        // One read before the switch, then a full queue of older basic ones.
+        let mut pad = Fake::new(33, true);
+        assert_eq!(level_of(&mut pad, &mut Refusals::new()), Some(Report::Level(70, false)));
+        assert_eq!(pad.switches, 1);
+    }
+
+    #[test]
+    fn a_switch_that_never_takes_effect_gives_no_level() {
+        let mut pad = Fake::new(3, true);
+        pad.reports.pop_back();
+        assert_eq!(level_of(&mut pad, &mut Refusals::new()), None);
+    }
+
+    #[test]
+    fn only_a_refused_switch_is_held_back() {
+        let mut refused = Refusals::new();
+        let mut pad = Fake::new(2, false);
+        assert_eq!(level_of(&mut pad, &mut refused), Some(Report::Basic));
+        assert_eq!(level_of(&mut pad, &mut refused), Some(Report::Basic));
+        assert_eq!(pad.switches, 1);
+        // Once the wait is over it is asked again.
+        let Some(long_ago) = Instant::now().checked_sub(SWITCH_RETRY) else { return };
+        refused.insert("aabbccddeeff".to_string(), long_ago);
+        let mut pad = Fake::new(1, true);
+        assert_eq!(level_of(&mut pad, &mut refused), Some(Report::Level(70, false)));
+        // Reconnected straight after: asked again at once.
+        let mut pad = Fake::new(1, true);
+        assert_eq!(level_of(&mut pad, &mut refused), Some(Report::Level(70, false)));
+        assert_eq!(pad.switches, 1);
     }
 
     #[test]
