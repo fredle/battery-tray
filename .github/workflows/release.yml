@@ -32,7 +32,11 @@ jobs:
       - name: Install vpk
         shell: pwsh
         run: |
-          dotnet tool install -g vpk
+          # The same version as the velopack crate the app is built with: how --packTitle
+          # handles spaces and '&' below depends on it.
+          $v = [regex]::Match((Get-Content Cargo.lock -Raw), 'name = "velopack"\r?\nversion = "([^"]+)"').Groups[1].Value
+          if (-not $v) { throw "velopack version not found in Cargo.lock" }
+          dotnet tool install -g vpk --version $v
           "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - name: Azure login (OIDC)
@@ -76,7 +80,7 @@ jobs:
           $repoAbs = (Resolve-Path ".").Path
           $signTemplate = "`"$env:SIGNTOOL`" sign /v /debug /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 " +
             "/dlib `"$repoAbs\trustedsigning\extracted\bin\x64\Azure.CodeSigning.Dlib.dll`" " +
-            "/dmdf `"$repoAbs\trustedsigning\metadata.json`" `"{{file}}`""
+            "/dmdf `"$repoAbs\trustedsigning\metadata.json`" {{file}}"
 
           # vpk packs everything under -p verbatim, so give it only the exe -
           # never the raw cargo target dir.
@@ -85,14 +89,41 @@ jobs:
 
           vpk download github --repoUrl "https://github.com/${{ github.repository }}"
 
+          # Add or Remove Programs entry: the name must equal the Store product name
+          # (policy 10.1.1.1) and the publisher is FBL Consulting Ltd (10.2.7).
+          # No quotes around {{file}} in the sign template: vpk quotes the path itself; quoting it
+          # again splits a title with spaces (the stub exe is named after it) and breaks signing.
           vpk pack `
             -u BatteryTray `
             -v $version `
             -p target\publish `
             -e battery_tray.exe `
             -i assets\app.ico `
+            --packTitle 'Battery Tray - Bluetooth Battery Level' `
+            --packAuthors 'FBL Consulting Ltd' `
             --signTemplate $signTemplate
           if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE" }
+
+      # Stops before anything is published or submitted if the installed name or
+      # publisher in the built package is not what the Store listing says.
+      - name: Check the installed name
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v',''
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $package = Get-Item "Releases\BatteryTray-$version-full.nupkg"
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($package.FullName)
+          try {
+            $entry = $zip.Entries | Where-Object { $_.FullName -like '*.nuspec' } | Select-Object -First 1
+            if (-not $entry) { throw "no nuspec in $($package.Name)" }
+            $reader = [System.IO.StreamReader]::new($entry.Open())
+            [xml]$nuspec = $reader.ReadToEnd()
+            $reader.Dispose()
+          } finally { $zip.Dispose() }
+          $meta = $nuspec.package.metadata
+          "title='$($meta.title)' authors='$($meta.authors)'"
+          if ($meta.title -cne 'Battery Tray - Bluetooth Battery Level') { throw "installed name is '$($meta.title)'" }
+          if ($meta.authors -cne 'FBL Consulting Ltd') { throw "publisher is '$($meta.authors)'" }
 
       - name: Publish GitHub Release
         shell: pwsh
