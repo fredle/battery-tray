@@ -655,7 +655,8 @@ pub fn apply(devices: &mut Vec<Device>, readings: Vec<Reading>, now: u64, rules:
         }
         merged.push(device);
     }
-    merged.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
+    // A device Windows has no level for goes below the ones with something to show.
+    merged.sort_by_key(|d| (!d.connected, d.state() == State::NotReported, d.name.to_lowercase()));
 
     let primary = rules.primary(&merged);
     let mut notices = Vec::new();
@@ -1155,6 +1156,19 @@ mod tests {
     }
 
     #[test]
+    fn a_device_with_no_level_sorts_below_the_others() {
+        let mut devices = Vec::new();
+        let readings = vec![
+            reading("a", "A", true, Battery::NotReported),
+            reading("b", "B", true, Battery::Level(10)),
+            reading("c", "C", false, Battery::Unreadable),
+        ];
+        apply(&mut devices, readings, 1, &rules(20, None, false), false);
+        let names: Vec<&str> = devices.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["B", "A", "C"]);
+    }
+
+    #[test]
     fn tray_device_is_the_choice_or_the_first_with_a_level() {
         let mut devices = Vec::new();
         let readings = vec![
@@ -1169,7 +1183,7 @@ mod tests {
         assert_eq!(first(&devices, &[]).as_deref(), Some("b"));
         assert_eq!(first(&devices, &["a"]).as_deref(), Some("a"));
         assert_eq!(first(&devices, &["gone"]).as_deref(), Some("b"));
-        assert_eq!(first(&devices[..1], &[]).as_deref(), Some("a"));
+        assert_eq!(first(&devices[1..], &[]).as_deref(), Some("a"));
         assert!(first(&[], &[]).is_none());
     }
 

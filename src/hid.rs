@@ -16,7 +16,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData, HidD_GetAttributes,
-    HidD_GetFeature, HidD_GetHidGuid, HidD_GetPreparsedData, HidP_GetCaps, PHIDP_PREPARSED_DATA,
+    HidD_GetFeature, HidD_GetHidGuid, HidD_GetInputReport, HidD_GetPreparsedData, HidP_GetCaps, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -208,6 +208,15 @@ fn open_raw(path: &[u16], access: u32) -> Option<Owned> {
     .map(Owned)
 }
 
+/// Asks a collection for one input report, with no access rights (so it works
+/// next to a keyboard Windows holds).
+pub fn input_report(info: &Info, id: u8) -> Option<Vec<u8>> {
+    let handle = open_raw(&info.path, 0)?;
+    let mut data = vec![0u8; info.input_len.max(3)];
+    data[0] = id;
+    unsafe { HidD_GetInputReport(handle.0, data.as_mut_ptr().cast(), data.len() as u32) }.then_some(data)
+}
+
 /// An open HID collection with one read kept outstanding.
 pub struct Device {
     pub info: Info,
@@ -359,7 +368,8 @@ impl Hid {
     pub fn read(&mut self) -> Option<Vec<Reading>> {
         let now = Instant::now();
         if self.listed.is_none() || std::mem::take(&mut self.changed) || self.listed.is_some_and(|at| now.duration_since(at) >= crate::source::LOOK_AGAIN) {
-            self.infos = list(&[crate::hidpp::VENDOR, crate::sony::VENDOR]);
+            let [apple, apple_usb] = crate::apple::VENDORS;
+            self.infos = list(&[crate::hidpp::VENDOR, crate::sony::VENDOR, apple, apple_usb]);
             self.listed = Some(now);
         }
         if self.infos.is_empty() {
@@ -368,6 +378,7 @@ impl Hid {
         let deadline = now + BUDGET;
         let mut readings = crate::sony::read(&self.infos, deadline);
         readings.extend(self.logitech.read(&self.infos, deadline));
+        readings.extend(crate::apple::read(&self.infos, deadline));
         Some(readings)
     }
 }
@@ -389,7 +400,7 @@ mod tests {
     #[test]
     #[ignore]
     fn list_for_real() {
-        let all = list(&[crate::hidpp::VENDOR, crate::sony::VENDOR, 0x045e, 0x1532, 0x056d, 0x047f]);
+        let all = list(&[crate::hidpp::VENDOR, crate::sony::VENDOR, 0x004c, 0x05ac, 0x045e, 0x1532, 0x056d, 0x047f]);
         for info in &all {
             println!(
                 "{:04x}:{:04x} page {:04x} usage {:04x} in {} out {} parent {} bt {:?} {}",

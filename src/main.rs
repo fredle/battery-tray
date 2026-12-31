@@ -7,6 +7,7 @@
 
 mod airpods;
 mod app;
+mod apple;
 mod feedback;
 mod hid;
 mod hidpp;

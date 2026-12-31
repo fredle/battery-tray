@@ -771,7 +771,8 @@ impl App {
                             let only = on && in_tray.len() == 1;
                             let mut changed = false;
                             cell(ui, TRAY_COLUMN, |ui| {
-                                changed = ui.add_enabled_ui(!only, |ui| theme::checkbox(ui, &mut on, "")).inner.changed();
+                                let tick = ui.add_enabled_ui(!only, |ui| theme::checkbox(ui, &mut on, "")).inner;
+                                changed = tick.on_disabled_hover_text(t.only_icon_hint).changed();
                             });
                             if changed {
                                 let mut list = in_tray.clone();
@@ -867,7 +868,11 @@ impl App {
         };
         let mut chosen = own;
         egui::ComboBox::from_id_salt(("warn", &device.id))
-            .selected_text(RichText::new(label(own)).small())
+            .selected_text(match own {
+                Some(level) => RichText::new(format!("{level}%")).small(),
+                // Just the number, muted: "Default (20 %)" does not fit in every language.
+                None => RichText::new(format!("{}%", self.settings.threshold)).small().color(p.muted),
+            })
             .width(WARN_COLUMN - 26.0)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut chosen, None, label(None));
